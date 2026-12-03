@@ -8773,7 +8773,7 @@ function $$SETUP_STATE(hydrateRuntimeState, basePath) {
           "packageDependencies": [
             ["@types/terser-webpack-plugin", "npm:3.0.0"],
             ["@types/webpack", "npm:4.32.1"],
-            ["terser", "npm:4.7.0"]
+            ["terser", "npm:4.8.2"]
           ],
           "linkType": "HARD",
         }]
@@ -38583,10 +38583,10 @@ function $$SETUP_STATE(hydrateRuntimeState, basePath) {
         }]
       ]],
       ["terser", [
-        ["npm:4.7.0", {
-          "packageLocation": "./.yarn/cache/terser-npm-4.7.0-81206a218e-18ccfa0517.zip/node_modules/terser/",
+        ["npm:4.8.2", {
+          "packageLocation": "./.yarn/cache/terser-npm-4.8.2-38d745ff9b-e98c6e65c7.zip/node_modules/terser/",
           "packageDependencies": [
-            ["terser", "npm:4.7.0"],
+            ["terser", "npm:4.8.2"],
             ["commander", "npm:2.20.0"],
             ["source-map", "npm:0.6.1"],
             ["source-map-support", "npm:0.5.20"]
@@ -38656,7 +38656,7 @@ function $$SETUP_STATE(hydrateRuntimeState, basePath) {
             ["schema-utils", "npm:1.0.0"],
             ["serialize-javascript", "npm:2.1.2"],
             ["source-map", "npm:0.6.1"],
-            ["terser", "npm:4.7.0"],
+            ["terser", "npm:4.8.2"],
             ["webpack", "virtual:4a748af759e849b81bdeabe01889f9bca1c206f03a9e325c8de02003e4e53607d976e0a17c6a3ee7a437e76e5b9fb0073dec014a15243478289958ae9f8a6ee8#npm:4.43.0"],
             ["webpack-sources", "npm:1.4.3"],
             ["worker-farm", "npm:1.7.0"]
@@ -38698,7 +38698,7 @@ function $$SETUP_STATE(hydrateRuntimeState, basePath) {
             ["schema-utils", "npm:2.7.0"],
             ["serialize-javascript", "npm:4.0.0"],
             ["source-map", "npm:0.6.1"],
-            ["terser", "npm:4.7.0"],
+            ["terser", "npm:4.8.2"],
             ["webpack", "virtual:e04a2594c769771b96db34e7a92a8a3af1c98ae86dce662589a5c5d5209e16875506f8cb5f4c2230a2b2ae06335b14466352c4ed470d39edf9edb6c515984525#npm:5.38.1"],
             ["webpack-sources", "npm:1.4.3"]
           ],
