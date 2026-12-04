@@ -1,30 +1,42 @@
-import {BaseCommand, WorkspaceRequiredError}                                                                                            from '@yarnpkg/cli';
-import {Cache, Configuration, Project, HardDependencies, formatUtils, miscUtils, structUtils, Descriptor, DescriptorHash, StreamReport} from '@yarnpkg/core';
-import {ItemOptions}                                                                                                                    from '@yarnpkg/libui/sources/components/ItemOptions';
-import {Pad}                                                                                                                            from '@yarnpkg/libui/sources/components/Pad';
-import {ScrollableItems}                                                                                                                from '@yarnpkg/libui/sources/components/ScrollableItems';
-import {useMinistore}                                                                                                                   from '@yarnpkg/libui/sources/hooks/useMinistore';
-import {renderForm, SubmitInjectedComponent}                                                                                            from '@yarnpkg/libui/sources/misc/renderForm';
-import {suggestUtils}                                                                                                                   from '@yarnpkg/plugin-essentials';
-import {Command, Usage}                                                                                                                 from 'clipanion';
-import {diffWords}                                                                                                                      from 'diff';
-import {Box, Text}                                                                                                                      from 'ink';
-import React, {useEffect, useRef, useState}                                                                                             from 'react';
-import semver                                                                                                                           from 'semver';
+import {BaseCommand, WorkspaceRequiredError}                                                                                           from '@yarnpkg/cli';
+import {Cache, Configuration, Project, HardDependencies, InstallMode, formatUtils, miscUtils, structUtils, Descriptor, DescriptorHash} from '@yarnpkg/core';
+import * as libuiUtils                                                                                                                 from '@yarnpkg/libui/sources/libuiUtils';
+import type {SubmitInjectedComponent}                                                                                                  from '@yarnpkg/libui/sources/misc/renderForm';
+import {suggestUtils}                                                                                                                  from '@yarnpkg/plugin-essentials';
+import {Command, Option, Usage}                                                                                                        from 'clipanion';
+import {diffWords}                                                                                                                     from 'diff';
+import semver                                                                                                                          from 'semver';
+import {WriteStream}                                                                                                                   from 'tty';
+import * as t                                                                                                                          from 'typanion';
 
 const SIMPLE_SEMVER = /^((?:[\^~]|>=?)?)([0-9]+)(\.[0-9]+)(\.[0-9]+)((?:-\S+)?)$/;
-const DEFAULT_WINDOW_SIZE = 10;
+
+function partition<T>(array: Array<T>, size: number): Array<Array<T>> {
+  return array.length > 0
+    ? [array.slice(0, size)].concat(partition(array.slice(size), size))
+    : [];
+}
 
 type UpgradeSuggestion = {value: string | null, label: string};
 type UpgradeSuggestions = Array<UpgradeSuggestion>;
 
 // eslint-disable-next-line arca/no-default-export
 export default class UpgradeInteractiveCommand extends BaseCommand {
+  static paths = [
+    [`upgrade-interactive`],
+  ];
+
   static usage: Usage = Command.Usage({
     category: `Interactive commands`,
     description: `open the upgrade interface`,
     details: `
       This command opens a fullscreen terminal interface where you can see any out of date packages used by your application, their status compared to the latest versions available on the remote registry, and select packages to upgrade.
+
+      If the \`--mode=<mode>\` option is set, Yarn will change which artifacts are generated. The modes currently supported are:
+
+      - \`skip-build\` will not run the build scripts at all. Note that this is different from setting \`enableScripts\` to false because the latter will disable build scripts, and thus affect the content of the artifacts generated on disk, whereas the former will just disable the build step - but not the scripts themselves, which just won't run.
+
+      - \`update-lockfile\` will skip the link step altogether, and only fetch packages that are missing from the lockfile (or that have no associated checksums). This mode is typically used by tools like Renovate or Dependabot to keep a lockfile up-to-date without incurring the full install cost.
     `,
     examples: [[
       `Open the upgrade window`,
@@ -32,14 +44,42 @@ export default class UpgradeInteractiveCommand extends BaseCommand {
     ]],
   });
 
-  @Command.Path(`upgrade-interactive`)
+  mode = Option.String(`--mode`, {
+    description: `Change what artifacts installs generate`,
+    validator: t.isEnum(InstallMode),
+  });
+
   async execute() {
+    libuiUtils.checkRequirements(this.context);
+
+    const {ItemOptions} = await import(`@yarnpkg/libui/sources/components/ItemOptions`);
+    const {Pad} = await import(`@yarnpkg/libui/sources/components/Pad`);
+    const {ScrollableItems} = await import(`@yarnpkg/libui/sources/components/ScrollableItems`);
+    const {useMinistore, useMinistoreSetAll} = await import(`@yarnpkg/libui/sources/hooks/useMinistore`);
+    const {useKeypress} = await import(`@yarnpkg/libui/sources/hooks/useKeypress`);
+    const {renderForm} = await import(`@yarnpkg/libui/sources/misc/renderForm`);
+    const {Box, Text} = await import(`ink`);
+    const {default: React, useCallback, useEffect, useRef, useState} = await import(`react`);
+
     const configuration = await Configuration.find(this.context.cwd, this.context.plugins);
     const {project, workspace} = await Project.find(configuration, this.context.cwd);
     const cache = await Cache.find(configuration);
 
     if (!workspace)
       throw new WorkspaceRequiredError(project.cwd, this.context.cwd);
+
+    await project.restoreInstallState({
+      restoreResolutions: false,
+    });
+
+    // 8 = 1-line command written by the user
+    //   + 3-line prompt
+    //   + 1 newline
+    //   + 1-line header
+    //   + 1 newline
+    //     [...package list]
+    //   + 1 empty line
+    const VIEWPORT_SIZE = (this.context.stdout as WriteStream).rows - 8;
 
     const colorizeRawDiff = (from: string, to: string) => {
       const diff = diffWords(from, to);
@@ -142,28 +182,33 @@ export default class UpgradeInteractiveCommand extends BaseCommand {
 
     const Prompt = () => {
       return (
-        <Box flexDirection="row">
-          <Box flexDirection="column" width={49}>
+        <Box flexDirection={`row`}>
+          <Box flexDirection={`column`} width={49}>
             <Box marginLeft={1}>
               <Text>
-                Press <Text bold color="cyanBright">{`<up>`}</Text>/<Text bold color="cyanBright">{`<down>`}</Text> to select packages.
+                Press <Text bold color={`cyanBright`}>{`<up>`}</Text>/<Text bold color={`cyanBright`}>{`<down>`}</Text> to select packages.
               </Text>
             </Box>
             <Box marginLeft={1}>
               <Text>
-                Press <Text bold color="cyanBright">{`<left>`}</Text>/<Text bold color="cyanBright">{`<right>`}</Text> to select versions.
+                Press <Text bold color={`cyanBright`}>{`<left>`}</Text>/<Text bold color={`cyanBright`}>{`<right>`}</Text> to select versions.
+              </Text>
+            </Box>
+            <Box marginLeft={1}>
+              <Text>
+                Press <Text bold color={`cyanBright`}>c</Text>/<Text bold color={`cyanBright`}>r</Text>/<Text bold color={`cyanBright`}>l</Text> to select all <Text bold color={`cyanBright`}>current</Text>/<Text bold color={`cyanBright`}>range</Text>/<Text bold color={`cyanBright`}>latest</Text>.
               </Text>
             </Box>
           </Box>
-          <Box flexDirection="column">
+          <Box flexDirection={`column`}>
             <Box marginLeft={1}>
               <Text>
-                Press <Text bold color="cyanBright">{`<enter>`}</Text> to install.
+                Press <Text bold color={`cyanBright`}>{`<enter>`}</Text> to install.
               </Text>
             </Box>
             <Box marginLeft={1}>
               <Text>
-                Press <Text bold color="cyanBright">{`<ctrl+c>`}</Text> to abort.
+                Press <Text bold color={`cyanBright`}>{`<ctrl+c>`}</Text> to abort.
               </Text>
             </Box>
           </Box>
@@ -173,15 +218,15 @@ export default class UpgradeInteractiveCommand extends BaseCommand {
 
     const Header = () => {
       return (
-        <Box flexDirection="row" paddingTop={1} paddingBottom={1}>
+        <Box flexDirection={`row`} paddingTop={1} paddingBottom={1}>
           <Box width={50}>
             <Text bold>
-              <Text color="greenBright">?</Text> Pick the packages you want to upgrade.
+              <Text color={`greenBright`}>?</Text> Pick the packages you want to upgrade.
             </Text>
           </Box>
-          <Box width={17}><Text bold underline color="gray">Current</Text></Box>
-          <Box width={17}><Text bold underline color="gray">Range</Text></Box>
-          <Box width={17}><Text bold underline color="gray">Latest</Text></Box>
+          <Box width={17}><Text bold underline color={`gray`}>Current</Text></Box>
+          <Box width={17}><Text bold underline color={`gray`}>Range</Text></Box>
+          <Box width={17}><Text bold underline color={`gray`}>Latest</Text></Box>
         </Box>
       );
     };
@@ -199,47 +244,120 @@ export default class UpgradeInteractiveCommand extends BaseCommand {
             </Text>
             <Pad active={active} length={padLength}/>
           </Box>
-          {suggestions !== null
-            ? <ItemOptions active={active} options={suggestions} value={action} skewer={true} onChange={setAction} sizes={[17, 17, 17]} />
-            : <Box marginLeft={2}><Text color="gray">Fetching suggestions...</Text></Box>
-          }
+          <ItemOptions active={active} options={suggestions} value={action} skewer={true} onChange={setAction} sizes={[17, 17, 17]} />
         </Box>
       </>;
     };
 
-    const UpgradeEntries = ({dependencies}: { dependencies: Array<Descriptor> }) => {
-      const [suggestions, setSuggestions] = useState<Array<readonly [Descriptor, UpgradeSuggestions]>|null>(null);
+    const UpgradeEntries = ({dependencies}: {dependencies: Array<Descriptor>}) => {
+      const setAll = useMinistoreSetAll();
+      const [suggestions, setSuggestions] = useState<Array<{descriptor: Descriptor, suggestions: UpgradeSuggestions} | null>>(dependencies.map(() => null));
       const mountedRef = useRef<boolean>(true);
+
+      const getSuggestionsForDescriptor = async (descriptor: Descriptor) => {
+        const suggestions = await fetchSuggestions(descriptor);
+        if (suggestions.filter(suggestion => suggestion.label !== ``).length <= 1)
+          return null;
+
+        return {descriptor, suggestions};
+      };
 
       useEffect(() => {
         return () => {
           mountedRef.current = false;
         };
-      });
-
-      useEffect(() => {
-        Promise.all(dependencies.map(descriptor => fetchSuggestions(descriptor)))
-          .then(allSuggestions => {
-            const mappedToSuggestions = dependencies.map((descriptor, i) => {
-              const suggestionsForDescriptor = allSuggestions[i];
-              return [descriptor, suggestionsForDescriptor] as const;
-            }).filter(([_, suggestions]) => suggestions.length > 1);
-
-            if (mountedRef.current) {
-              setSuggestions(mappedToSuggestions);
-            }
-          });
       }, []);
 
-      // Still fetching
-      if (!suggestions)
-        return <Text>Fetching suggestions...</Text>;
+      useEffect(() => {
+        // Updating the invisible suggestions as they resolve causes continuous lag spikes while scrolling through the list of visible suggestions.
+        // Because of that, we update the invisible suggestions in batches of VIEWPORT_SIZE.
+
+        const foregroundDependencyCount = Math.trunc(VIEWPORT_SIZE * 1.75);
+
+        const foregroundDependencies = dependencies.slice(0, foregroundDependencyCount);
+        const backgroundDependencies = dependencies.slice(foregroundDependencyCount);
+
+        const backgroundDependencyGroups = partition(backgroundDependencies, VIEWPORT_SIZE);
+
+        const foregroundLock = foregroundDependencies
+          .map(getSuggestionsForDescriptor)
+          .reduce(async (lock, currentSuggestionPromise) => {
+            await lock;
+
+            const currentSuggestion = await currentSuggestionPromise;
+            if (currentSuggestion === null)
+              return;
+
+            if (!mountedRef.current)
+              return;
+
+            setSuggestions(suggestions => {
+              const firstEmptySlot = suggestions.findIndex(suggestion => suggestion === null);
+
+              const newSuggestions = [...suggestions];
+              newSuggestions[firstEmptySlot] = currentSuggestion;
+
+              return newSuggestions;
+            });
+          }, Promise.resolve());
+
+        backgroundDependencyGroups.reduce((lock, group) =>
+          Promise.all(group.map(descriptor => Promise.resolve().then(() => getSuggestionsForDescriptor(descriptor))))
+            .then(async newSuggestions => {
+              newSuggestions = newSuggestions.filter(suggestion => suggestion !== null);
+
+              await lock;
+              if (mountedRef.current) {
+                setSuggestions(suggestions => {
+                  const firstEmptySlot = suggestions.findIndex(suggestion => suggestion === null);
+                  return suggestions
+                    .slice(0, firstEmptySlot)
+                    .concat(newSuggestions)
+                    .concat(suggestions.slice(firstEmptySlot + newSuggestions.length));
+                });
+              }
+            }), foregroundLock,
+        ).then(() => {
+          // Cleanup all empty slots
+          if (mountedRef.current) {
+            setSuggestions(suggestions => suggestions.filter(suggestion => suggestion !== null));
+          }
+        });
+      }, []);
+
+      const handleBulkSelect = useCallback((ch: string) => {
+        if (ch !== `c` && ch !== `r` && ch !== `l`)
+          return;
+
+        const entries: Array<[string, string | null]> = [];
+        for (const suggestion of suggestions) {
+          if (suggestion === null)
+            continue;
+
+          let value: string | null;
+          if (ch === `c`)
+            value = null;
+          else if (ch === `r`)
+            value = suggestion.suggestions[1].value;
+          else
+            value = suggestion.suggestions[2].value ?? suggestion.suggestions[1].value;
+
+          entries.push([suggestion.descriptor.descriptorHash, value]);
+        }
+
+        setAll(entries);
+      }, [suggestions, setAll]);
+
+      useKeypress({active: true}, handleBulkSelect, [handleBulkSelect]);
 
       if (!suggestions.length)
         return <Text>No upgrades found</Text>;
 
-      return <ScrollableItems radius={DEFAULT_WINDOW_SIZE} children={suggestions.map(([descriptor, upgrades]) => {
-        return <UpgradeEntry key={descriptor.descriptorHash} active={false} descriptor={descriptor} suggestions={upgrades} />;
+      return <ScrollableItems radius={VIEWPORT_SIZE >> 1} children={suggestions.map((suggestion, index) => {
+        // We use the same keys so that we don't lose the selection when a suggestion finishes loading
+        return suggestion !== null
+          ? <UpgradeEntry key={index} active={false} descriptor={suggestion.descriptor} suggestions={suggestion.suggestions} />
+          : <Text key={index}>Loading...</Text>;
       })} />;
     };
 
@@ -252,7 +370,8 @@ export default class UpgradeInteractiveCommand extends BaseCommand {
         for (const dependencyType of [`dependencies`, `devDependencies`] as Array<HardDependencies>)
           for (const descriptor of workspace.manifest[dependencyType].values())
             if (project.tryWorkspaceByDescriptor(descriptor) === null)
-              allDependencies.set(descriptor.descriptorHash, descriptor);
+              if (!descriptor.range.startsWith(`link:`))
+                allDependencies.set(descriptor.descriptorHash, descriptor);
 
       const sortedDependencies = miscUtils.sortMap(allDependencies.values(), descriptor => {
         return structUtils.stringifyDescriptor(descriptor);
@@ -265,7 +384,11 @@ export default class UpgradeInteractiveCommand extends BaseCommand {
       </Box>;
     };
 
-    const updateRequests = await renderForm(GlobalListApp, {});
+    const updateRequests = await renderForm(GlobalListApp, {}, {
+      stdin: this.context.stdin,
+      stdout: this.context.stdout,
+      stderr: this.context.stderr,
+    });
     if (typeof updateRequests === `undefined`)
       return 1;
 
@@ -289,14 +412,12 @@ export default class UpgradeInteractiveCommand extends BaseCommand {
     if (!hasChanged)
       return 0;
 
-    const installReport = await StreamReport.start({
-      configuration,
+    return await project.installWithNewReport({
+      quiet: this.context.quiet,
       stdout: this.context.stdout,
-      includeLogs: !this.context.quiet,
-    }, async report => {
-      await project.install({cache, report});
+    }, {
+      cache,
+      mode: this.mode,
     });
-
-    return installReport.exitCode();
   }
 }

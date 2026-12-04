@@ -1,8 +1,16 @@
-import {AllDependencies, execUtils, miscUtils, hashUtils, Workspace, structUtils, Project, Manifest, IdentHash, Report, MessageName, WorkspaceResolver} from '@yarnpkg/core';
-import {Filename, PortablePath, npath, ppath, xfs}                                                                                                      from '@yarnpkg/fslib';
-import {parseSyml, stringifySyml}                                                                                                                       from '@yarnpkg/parsers';
-import {UsageError}                                                                                                                                     from 'clipanion';
-import semver                                                                                                                                           from 'semver';
+import {AllDependencies, miscUtils, hashUtils, Workspace, structUtils, Project, Manifest, IdentHash, Report, MessageName, WorkspaceResolver} from '@yarnpkg/core';
+import {PortablePath, npath, ppath, xfs}                                                                                                     from '@yarnpkg/fslib';
+import {parseSyml, stringifySyml}                                                                                                            from '@yarnpkg/parsers';
+import {gitUtils}                                                                                                                            from '@yarnpkg/plugin-git';
+import {UsageError}                                                                                                                          from 'clipanion';
+import {omit}                                                                                                                                from 'es-toolkit/compat';
+import semver                                                                                                                                from 'semver';
+
+// The latest @types/semver does not have this yet
+// TODO: when this is added to @types/semver, use that instead
+declare module 'semver' {
+  export function truncate(version: string | semver.SemVer, truncation: semver.ReleaseType, optionsOrLoose?: boolean | semver.Options): string | null;
+}
 
 // Basically we only support auto-upgrading the ranges that are very simple (^x.y.z, ~x.y.z, >=x.y.z, and of course x.y.z)
 const SUPPORTED_UPGRADE_REGEXP = /^(>=|[~^]|)(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)(-(0|[1-9]\d*|\d*[a-zA-Z-][0-9a-zA-Z-]*)(\.(0|[1-9]\d*|\d*[a-zA-Z-][0-9a-zA-Z-]*))*)?(\+[0-9a-zA-Z-]+(\.[0-9a-zA-Z-]+)*)?$/;
@@ -13,102 +21,64 @@ export enum Decision {
   MAJOR = `major`,
   MINOR = `minor`,
   PATCH = `patch`,
+  PREMAJOR = `premajor`,
+  PREMINOR = `preminor`,
+  PREPATCH = `prepatch`,
   PRERELEASE = `prerelease`,
 }
 
-export type Releases =
-  Map<Workspace, Exclude<Decision, Decision.UNDECIDED>>;
+export type IncrementDecision = Exclude<Decision, Decision.UNDECIDED | Decision.DECLINE>;
 
-export async function fetchBase(root: PortablePath, {baseRefs}: {baseRefs: Array<string>}) {
-  if (baseRefs.length === 0)
-    throw new UsageError(`Can't run this command with zero base refs specified.`);
+export type Releases = Map<Workspace, string>;
 
-  const ancestorBases = [];
+export function validateReleaseDecision(decision: unknown): string {
+  const semverDecision = semver.valid(decision as string);
+  if (semverDecision)
+    return semverDecision;
 
-  for (const candidate of baseRefs) {
-    const {code} = await execUtils.execvp(`git`, [`merge-base`, candidate, `HEAD`], {cwd: root});
-    if (code === 0) {
-      ancestorBases.push(candidate);
-    }
-  }
+  const decisions = Object.values(omit(Decision, `UNDECIDED`));
+  if (decisions.includes(decision as any))
+    return decision as Exclude<Decision, Decision.UNDECIDED>;
 
-  if (ancestorBases.length === 0)
-    throw new UsageError(`No ancestor could be found between any of HEAD and ${baseRefs.join(`, `)}`);
+  const tip = semver.valid(decision as string, {loose: true})
+    ? ` Did you mean to use "${semver.valid(decision as string, {loose: true})}"?`
+    : ``;
 
-  const {stdout: mergeBaseStdout} = await execUtils.execvp(`git`, [`merge-base`, `HEAD`, ...ancestorBases], {cwd: root, strict: true});
-  const hash = mergeBaseStdout.trim();
-
-  const {stdout: showStdout} = await execUtils.execvp(`git`, [`show`, `--quiet`, `--pretty=format:%s`, hash], {cwd: root, strict: true});
-  const title = showStdout.trim();
-
-  return {hash, title};
+  throw new UsageError(`Invalid strategy: "${decision}". Expected a valid semver or one of ${decisions.map(value => JSON.stringify(value)).join(`, `)}.${tip}`);
 }
 
-export async function fetchRoot(initialCwd: PortablePath) {
-  // Note: We can't just use `git rev-parse --show-toplevel`, because on Windows
-  // it may return long paths even when the cwd uses short paths, and we have no
-  // way to detect it from Node (not even realpath).
-
-  let match: PortablePath | null = null;
-
-  let cwd: PortablePath;
-  let nextCwd = initialCwd;
-  do {
-    cwd = nextCwd;
-    if (await xfs.existsPromise(ppath.join(cwd, `.git` as Filename)))
-      match = cwd;
-    nextCwd = ppath.dirname(cwd);
-  } while (match === null && nextCwd !== cwd);
-
-  return match;
-}
-
-// Note: This returns all changed files from the git diff, which can include
-// files not belonging to a workspace
-export async function fetchChangedFiles(root: PortablePath, {base, project}: {base: string, project: Project}) {
-  const ignorePattern = miscUtils.buildIgnorePattern(project.configuration.get(`changesetIgnorePatterns`));
-
-  const {stdout: localStdout} = await execUtils.execvp(`git`, [`diff`, `--name-only`, `${base}`], {cwd: root, strict: true});
-  const trackedFiles = localStdout.split(/\r\n|\r|\n/).filter(file => file.length > 0).map(file => ppath.resolve(root, npath.toPortablePath(file)));
-
-  const {stdout: untrackedStdout} = await execUtils.execvp(`git`, [`ls-files`, `--others`, `--exclude-standard`], {cwd: root, strict: true});
-  const untrackedFiles = untrackedStdout.split(/\r\n|\r|\n/).filter(file => file.length > 0).map(file => ppath.resolve(root, npath.toPortablePath(file)));
-
-  const changedFiles = [...new Set([...trackedFiles, ...untrackedFiles].sort())];
-
-  return ignorePattern
-    ? changedFiles.filter(p => !ppath.relative(project.cwd, p).match(ignorePattern))
-    : changedFiles;
+function isPrereleaseStrategy(strategy: string) {
+  return strategy === Decision.PREMAJOR || strategy === Decision.PREMINOR || strategy === Decision.PREPATCH || strategy === Decision.PRERELEASE;
 }
 
 export type VersionFile = {
-  project: Project,
+  project: Project;
 
-  changedFiles: Set<PortablePath>,
-  changedWorkspaces: Set<Workspace>,
+  changedFiles: Set<PortablePath>;
+  changedWorkspaces: Set<Workspace>;
 
-  releaseRoots: Set<Workspace>,
-  releases: Releases,
+  releaseRoots: Set<Workspace>;
+  releases: Releases;
 
-  saveAll: () => Promise<void>,
+  saveAll: () => Promise<void>;
 } & ({
-  root: PortablePath,
+  root: PortablePath;
 
-  baseHash: string,
-  baseTitle: string,
+  baseHash: string;
+  baseTitle: string;
 } | {
-  root: null,
+  root: null;
 
-  baseHash: null,
-  baseTitle: null,
+  baseHash: null;
+  baseTitle: null;
 });
 
-export async function resolveVersionFiles(project: Project) {
+export async function resolveVersionFiles(project: Project, {prerelease = null}: {prerelease?: string | null} = {}) {
   const candidateReleases = new Map<Workspace, string>();
 
   const deferredVersionFolder = project.configuration.get(`deferredVersionFolder`);
   if (!xfs.existsSync(deferredVersionFolder))
-    return new Map();
+    return candidateReleases;
 
   const deferredVersionFiles = await xfs.readdirPromise(deferredVersionFolder);
 
@@ -121,6 +91,9 @@ export async function resolveVersionFiles(project: Project) {
     const versionData = parseSyml(versionContent);
 
     for (const [identStr, decision] of Object.entries(versionData.releases || {})) {
+      if (decision === Decision.DECLINE)
+        continue;
+
       const ident = structUtils.parseIdent(identStr);
 
       const workspace = project.tryWorkspaceByIdent(ident);
@@ -131,7 +104,7 @@ export async function resolveVersionFiles(project: Project) {
         throw new Error(`Assertion failed: Expected the workspace to have a version (${structUtils.prettyLocator(project.configuration, workspace.anchoredLocator)})`);
 
       const candidateRelease = candidateReleases.get(workspace);
-      const suggestedRelease = applyStrategy(workspace.manifest.version, decision as any);
+      const suggestedRelease = applyStrategy(workspace.manifest.version, validateReleaseDecision(decision), prerelease);
 
       if (suggestedRelease === null)
         throw new Error(`Assertion failed: Expected ${workspace.manifest.version} to support being bumped via strategy ${decision}`);
@@ -155,7 +128,9 @@ export async function clearVersionFiles(project: Project) {
   await xfs.removePromise(deferredVersionFolder);
 }
 
-export async function updateVersionFiles(project: Project) {
+export async function updateVersionFiles(project: Project, workspaces: Array<Workspace>) {
+  const workspaceSet = new Set(workspaces);
+
   const deferredVersionFolder = project.configuration.get(`deferredVersionFolder`);
   if (!xfs.existsSync(deferredVersionFolder))
     return;
@@ -175,19 +150,23 @@ export async function updateVersionFiles(project: Project) {
       continue;
 
     for (const locatorStr of Object.keys(releases)) {
-      const locator = structUtils.parseLocator(locatorStr);
-      const workspace = project.tryWorkspaceByLocator(locator);
+      const ident = structUtils.parseIdent(locatorStr);
+      const workspace = project.tryWorkspaceByIdent(ident);
 
-      if (workspace === null) {
+      if (workspace === null || workspaceSet.has(workspace)) {
         delete versionData.releases[locatorStr];
       }
     }
 
-    await xfs.changeFilePromise(versionPath, stringifySyml(
-      new stringifySyml.PreserveOrdering(
-        versionData,
-      ),
-    ));
+    if (Object.keys(versionData.releases).length > 0) {
+      await xfs.changeFilePromise(versionPath, stringifySyml(
+        new stringifySyml.PreserveOrdering(
+          versionData,
+        ),
+      ));
+    } else {
+      await xfs.unlinkPromise(versionPath);
+    }
   }
 }
 
@@ -198,21 +177,21 @@ export async function openVersionFile(project: Project, {allowEmpty = false}: {a
   if (configuration.projectCwd === null)
     throw new UsageError(`This command can only be run from within a Yarn project`);
 
-  const root = await fetchRoot(configuration.projectCwd);
+  const root = await gitUtils.fetchRoot(configuration.projectCwd);
 
   const base = root !== null
-    ? await fetchBase(root, {baseRefs: configuration.get(`changesetBaseRefs`)})
+    ? await gitUtils.fetchBase(root, {baseRefs: configuration.get(`changesetBaseRefs`)})
     : null;
 
   const changedFiles = root !== null
-    ? await fetchChangedFiles(root, {base: base!.hash, project})
+    ? await gitUtils.fetchChangedFiles(root, {base: base!.hash, project})
     : [];
 
   const deferredVersionFolder = configuration.get(`deferredVersionFolder`);
   const versionFiles = changedFiles.filter(p => ppath.contains(deferredVersionFolder, p) !== null);
 
   if (versionFiles.length > 1)
-    throw new UsageError(`Your current branch contains multiple versioning files; this isn't supported:\n- ${versionFiles.join(`\n- `)}`);
+    throw new UsageError(`Your current branch contains multiple versioning files; this isn't supported:\n- ${versionFiles.map(file => npath.fromPortablePath(file)).join(`\n- `)}`);
 
   const changedWorkspaces: Set<Workspace> = new Set(miscUtils.mapAndFilter(changedFiles, file => {
     const workspace = project.tryWorkspaceByFilePath(file);
@@ -227,7 +206,7 @@ export async function openVersionFile(project: Project, {allowEmpty = false}: {a
 
   const versionPath = versionFiles.length === 1
     ? versionFiles[0]
-    : ppath.join(deferredVersionFolder, `${hashUtils.makeHash(Math.random().toString()).slice(0, 8)}.yml` as Filename);
+    : ppath.join(deferredVersionFolder, `${hashUtils.makeHash(Math.random().toString()).slice(0, 8)}.yml`);
 
   const versionContent = xfs.existsSync(versionPath)
     ? await xfs.readFilePromise(versionPath, `utf8`)
@@ -247,7 +226,7 @@ export async function openVersionFile(project: Project, {allowEmpty = false}: {a
     const ident = structUtils.parseIdent(identStr);
     const workspace = project.getWorkspaceByIdent(ident);
 
-    releaseStore.set(workspace, decision as any);
+    releaseStore.set(workspace, validateReleaseDecision(decision));
   }
 
   return {
@@ -270,7 +249,7 @@ export async function openVersionFile(project: Project, {allowEmpty = false}: {a
     releases: releaseStore,
 
     async saveAll() {
-      const releases: {[key: string]: Exclude<Decision, Decision.UNDECIDED | Decision.DECLINE>} = {};
+      const releases: {[key: string]: string} = {};
       const declined: Array<string> = [];
       const undecided: Array<string> = [];
 
@@ -279,13 +258,13 @@ export async function openVersionFile(project: Project, {allowEmpty = false}: {a
         if (workspace.manifest.version === null)
           continue;
 
-        const identStr = structUtils.stringifyIdent(workspace.locator);
+        const identStr = structUtils.stringifyIdent(workspace.anchoredLocator);
 
         const decision = releaseStore.get(workspace);
         if (decision === Decision.DECLINE) {
           declined.push(identStr);
         } else if (typeof decision !== `undefined`) {
-          releases[identStr] = decision;
+          releases[identStr] = validateReleaseDecision(decision);
         } else if (changedWorkspaces.has(workspace)) {
           undecided.push(identStr);
         }
@@ -331,7 +310,7 @@ export function getUndecidedWorkspaces(versionFile: VersionFile) {
   return undecided;
 }
 
-export function getUndecidedDependentWorkspaces(versionFile: Pick<VersionFile, 'project' | 'releases'>, {include = new Set()}: {include?: Set<Workspace>} = {}) {
+export function getUndecidedDependentWorkspaces(versionFile: Pick<VersionFile, `project` | `releases`>, {include = new Set()}: {include?: Set<Workspace>} = {}) {
   const undecided = [];
 
   const bumpedWorkspaces = new Map(miscUtils.mapAndFilter([...versionFile.releases], ([workspace, decision]) => {
@@ -399,7 +378,7 @@ export function suggestStrategy(from: string, to: string) {
   return null;
 }
 
-export function applyStrategy(version: string | null, strategy: string) {
+export function applyStrategy(version: string | null, strategy: string, prerelease: string | null = null) {
   if (semver.valid(strategy))
     return strategy;
 
@@ -408,6 +387,21 @@ export function applyStrategy(version: string | null, strategy: string) {
   if (!semver.valid(version))
     throw new UsageError(`Cannot apply the release strategy "${strategy}" on a non-semver version (${version})`);
 
+  if (isPrereleaseStrategy(strategy)) {
+    const base = semver.inc(version, strategy === Decision.PRERELEASE ? `patch` : strategy.slice(3) as any);
+    if (base === null)
+      throw new UsageError(`Cannot apply the release strategy "${strategy.slice(3)}" on the specified version (${version}) while trying to determine the base of the prerelease bump`);
+
+    if (prerelease) {
+      return applyPrerelease(base, {current: version, prerelease});
+    } else if (base === semver.truncate(version, `patch`)) {
+      // This implies that the current version is already a prerelease, so we can just bump it
+      return semver.inc(version, `prerelease`)!;
+    } else {
+      return `${base}-0`;
+    }
+  }
+
   const nextVersion = semver.inc(version, strategy as any);
   if (nextVersion === null)
     throw new UsageError(`Cannot apply the release strategy "${strategy}" on the specified version (${version})`);
@@ -415,7 +409,7 @@ export function applyStrategy(version: string | null, strategy: string) {
   return nextVersion;
 }
 
-export function applyReleases(project: Project, newVersions: Map<Workspace, string>, {report}: {report: Report}) {
+export function applyReleases(project: Project, newVersions: Map<Workspace, string>, {report, exact}: {report: Report, exact?: boolean}) {
   const allDependents: Map<Workspace, Array<[
     Workspace,
     AllDependencies,
@@ -454,13 +448,14 @@ export function applyReleases(project: Project, newVersions: Map<Workspace, stri
   for (const [workspace, newVersion] of newVersions) {
     const oldVersion = workspace.manifest.version;
     workspace.manifest.version = newVersion;
+    delete workspace.manifest.raw.stableVersion;
 
     const identString = workspace.manifest.name !== null
       ? structUtils.stringifyIdent(workspace.manifest.name)
       : null;
 
     report.reportInfo(MessageName.UNNAMED, `${structUtils.prettyLocator(project.configuration, workspace.anchoredLocator)}: Bumped to ${newVersion}`);
-    report.reportJson({cwd: workspace.cwd, ident: identString, oldVersion, newVersion});
+    report.reportJson({cwd: npath.fromPortablePath(workspace.cwd), ident: identString, deferred: false, oldVersion, newVersion});
 
     const dependents = allDependents.get(workspace);
     if (typeof dependents === `undefined`)
@@ -491,7 +486,7 @@ export function applyReleases(project: Project, newVersions: Map<Workspace, stri
         continue;
       }
 
-      let newRange = `${parsed[1]}${newVersion}`;
+      let newRange = exact ? `${newVersion}` : `${parsed[1]}${newVersion}`;
       if (useWorkspaceProtocol)
         newRange = `${WorkspaceResolver.protocol}${newRange}`;
 
@@ -499,4 +494,63 @@ export function applyReleases(project: Project, newVersions: Map<Workspace, stri
       dependent.manifest[set].set(identHash, newDescriptor);
     }
   }
+}
+
+const placeholders: Map<string, (parts: Array<string | number>) => (
+  // Using two cases here so that it is treated as a discriminated union
+  | {increment: null, reset: string | number}
+  | {increment: string | number, reset: string | number}
+)> = new Map([
+  [`%n`, parts => {
+    if (parts.length > 0 && typeof parts[0] === `number`) {
+      return {increment: (parts.shift() as number) + 1, reset: 1};
+    } else {
+      return {increment: null, reset: 1};
+    }
+  }],
+]);
+
+export function applyPrerelease(version: string, {current, prerelease}: {current: string, prerelease: string}) {
+  const currentVersion = new semver.SemVer(current);
+  const stable = semver.truncate(version, `patch`);
+  if (stable === null)
+    throw new Error(`Assertion failed: Expected the version to be a valid semver version (${version})`);
+
+  const currentPreParts = currentVersion.prerelease.slice();
+
+  // If the version we have in mind has nothing in common with the one we want,
+  // we don't want to reuse its prerelease identifiers (1.0.0-rc.5 -> 1.1.0->rc.1)
+  // so go directly into the unmatched state
+  let patternMatched = semver.truncate(currentVersion, `patch`) === stable;
+  const nextPreParts: Array<string | number | {increment: string | number, reset: string | number}> = [];
+
+  for (const part of prerelease.split(/\./g)) {
+    const placeholder = placeholders.get(part);
+
+    if (typeof placeholder === `undefined`) {
+      nextPreParts.push(part);
+
+      if (currentPreParts[0] === part) {
+        currentPreParts.shift();
+      } else {
+        patternMatched = false;
+      }
+    } else {
+      const result = placeholder(currentPreParts);
+
+      if (patternMatched && result.increment !== null) {
+        nextPreParts.push(result);
+      } else {
+        nextPreParts.push(result.reset);
+        patternMatched = false;
+      }
+    }
+  }
+
+  // If there are more prerelease identifiers than the prerelease pattern needs, it's also a mismatch
+  patternMatched &&= currentPreParts.length === 0;
+
+  const finalPreParts = nextPreParts.map(part => typeof part === `object` ? (patternMatched ? part.increment : part.reset) : part);
+
+  return `${stable}-${finalPreParts.join(`.`)}`;
 }

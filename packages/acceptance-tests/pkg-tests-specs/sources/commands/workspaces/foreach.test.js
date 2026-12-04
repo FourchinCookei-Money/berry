@@ -1,12 +1,18 @@
+const {npath, ppath, xfs} = require(`@yarnpkg/fslib`);
+
 const {
+  exec: {execFile},
   fs: {writeJson, writeFile},
+  tests: {testIf, FEATURE_CHECKS},
 } = require(`pkg-tests-core`);
+
+const forEachVerboseDone = FEATURE_CHECKS.forEachVerboseDone
+  ? []
+  : [`Done\n`];
 
 async function setupWorkspaces(path) {
   await writeFile(`${path}/mutexes/workspace-a`, ``);
   await writeFile(`${path}/mutexes/workspace-b`, ``);
-
-  await writeFile(`${path}/.yarnrc.yml`, `plugins:\n  - ${JSON.stringify(require.resolve(`@yarnpkg/monorepo/scripts/plugin-workspace-tools.js`))}\n`);
 
   await writeFile(`${path}/packages/workspace-a/server.js`, getClientContent(`${path}/mutexes/workspace-a`, `PING`));
   await writeJson(`${path}/packages/workspace-a/package.json`, {
@@ -79,12 +85,23 @@ async function setupWorkspaces(path) {
       [`workspace-e`]: `workspace:*`,
     },
   });
+
+  await writeJson(`${path}/packages/workspace-c/packages/workspace-g/package.json`, {
+    name: `workspace-g`,
+    version: `1.0.0`,
+    scripts: {
+      print: `echo Test Workspace G`,
+      'g:echo': `echo Test Workspace G`,
+    },
+    dependencies: {},
+  });
 }
 
 describe(`Commands`, () => {
   describe(`workspace foreach`, () => {
-    test(
-      `should run on current and descendant workspaces by default`,
+    testIf(
+      `forEachWorktree`,
+      `should run on current and descendant workspaces when --worktree is set`,
       makeTemporaryEnv(
         {
           private: true,
@@ -92,21 +109,45 @@ describe(`Commands`, () => {
         },
         async ({path, run}) => {
           await setupWorkspaces(path);
+          await run(`install`);
 
-          let code;
-          let stdout;
-          let stderr;
+          await expect(run(`workspaces`, `foreach`, `--worktree`, `run`, `print`, {cwd: `${path}/packages/workspace-c`})).resolves.toEqual({
+            code: 0,
+            stderr: ``,
+            stdout: [
+              `Test Workspace C\n`,
+              `Test Workspace D\n`,
+              `Test Workspace E\n`,
+              `Test Workspace F\n`,
+              `Test Workspace G\n`,
+              ...forEachVerboseDone,
+            ].join(``),
+          });
+        },
+      ),
+    );
 
-          try {
-            await run(`install`);
-            ({code, stdout, stderr} = await run(`workspaces`, `foreach`, `run`, `print`, {cwd: `${path}/packages/workspace-c`}));
-          } catch (error) {
-            ({code, stdout, stderr} = error);
-          }
+    testIf(
+      `forEachWorktree`,
+      `should support self referencing workspaces field`,
+      makeTemporaryEnv(
+        {
+          private: true,
+          workspaces: [`.`],
+        },
+        async ({path, run}) => {
+          await run(`install`);
 
-          await expect({code, stdout, stderr}).toMatchSnapshot();
-        }
-      )
+          await expect(run(`workspaces`, `foreach`, `--worktree`, `exec`, `echo`, `42`)).resolves.toMatchObject({
+            code: 0,
+            stderr: ``,
+            stdout: [
+              `42\n`,
+              ...forEachVerboseDone,
+            ].join(``),
+          });
+        },
+      ),
     );
 
     test(
@@ -114,25 +155,29 @@ describe(`Commands`, () => {
       makeTemporaryEnv(
         {
           private: true,
-          workspaces: [`packages/*`],
+          workspaces: [`packages/*`, `packages/*/packages/*`],
         },
         async ({path, run}) => {
           await setupWorkspaces(path);
+          await run(`install`);
 
-          let code;
-          let stdout;
-          let stderr;
-
-          try {
-            await run(`install`);
-            ({code, stdout, stderr} = await run(`workspaces`, `foreach`, `--parallel`, `--topological`, `node`, `-p`, `require("./package.json").name`, {cwd: `${path}/packages/workspace-d`}));
-          } catch (error) {
-            ({code, stdout, stderr} = error);
-          }
-
-          await expect({code, stdout, stderr}).toMatchSnapshot();
-        }
-      )
+          await expect(run(`workspaces`, `foreach`, `--all`, `node`, `-p`, `require("./package.json").name ?? "root"`)).resolves.toMatchObject({
+            code: 0,
+            stderr: ``,
+            stdout: [
+              `root\n`,
+              `workspace-a\n`,
+              `workspace-b\n`,
+              `workspace-c\n`,
+              `workspace-d\n`,
+              `workspace-e\n`,
+              `workspace-f\n`,
+              `workspace-g\n`,
+              ...forEachVerboseDone,
+            ].join(``),
+          });
+        },
+      ),
     );
 
     test(
@@ -140,29 +185,22 @@ describe(`Commands`, () => {
       makeTemporaryEnv(
         {
           private: true,
-          workspaces: [`packages/*`],
+          workspaces: [`packages/*`, `packages/*/packages/*`],
         },
         async ({path, run}) => {
           await setupWorkspaces(path);
+          await run(`install`);
 
-          let code;
-          let stdout;
-          let stderr;
-
-          try {
-            await run(`install`);
-            ({code, stdout, stderr} = await run(`workspaces`, `foreach`, `--parallel`, `--interlaced`, `--jobs`, `2`, `run`, `start`));
-          } catch (error) {
-            ({code, stdout, stderr} = error);
-          }
+          const {code, stdout, stderr} = await run(`workspaces`, `foreach`, `--all`, `--parallel`, `--interlaced`, `--jobs`, `2`, `run`, `start`);
 
           const lines = stdout.trim().split(`\n`);
           const firstLine = lines[0];
 
           let isInterlaced = false;
 
-          // Expect Done on the last line
-          expect(lines.pop()).toContain(`Done`);
+          if (!FEATURE_CHECKS.forEachVerboseDone)
+            expect(lines.pop()).toEqual(`Done`);
+
           expect(lines.length).toBeGreaterThan(0);
           expect(code).toBe(0);
           expect(stderr).toBe(``);
@@ -171,10 +209,9 @@ describe(`Commands`, () => {
             if (firstLine !== lines[i])
               isInterlaced = true;
 
-
           expect(isInterlaced).toBe(true);
-        }
-      )
+        },
+      ),
     );
 
     test(
@@ -186,25 +223,36 @@ describe(`Commands`, () => {
         },
         async ({path, run}) => {
           await setupWorkspaces(path);
+          await run(`install`);
 
-          let code;
-          let stdout;
-          let stderr;
+          const {code, stdout, stderr} = await run(`workspaces`, `foreach`, `--all`, `--parallel`, `--topological`, `--jobs`, `2`, `run`, `print`);
 
-          try {
-            await run(`install`);
-            ({code, stdout, stderr} = await run(`workspaces`, `foreach`, `--parallel`, `--topological`, `--jobs`, `2`, `run`, `print`));
-          } catch (error) {
-            ({code, stdout, stderr} = error);
-          }
+          const extractWorkspaces = output => {
+            const relevantOutput = output.split(`\n`).filter(output => output.includes(`Test Workspace`));
+            return relevantOutput.map(output => output.match(/Workspace (?<name>\w+)/).groups.name);
+          };
 
-          await expect({code, stdout, stderr}).toMatchSnapshot();
-        }
-      )
+          const order = extractWorkspaces(stdout);
+
+          // A and G have the same precedence
+          expect([order[0], order[1]]).toEqual(expect.arrayContaining([`A`, `G`]));
+
+          expect(order.slice(2)).toEqual([
+            `C`,
+            `B`,
+            `D`,
+            `E`,
+            `F`,
+          ]);
+
+          expect({code, stderr}).toEqual({code: 0, stderr: ``});
+        },
+      ),
     );
 
+
     test(
-      `should prefix the output with run with --verbose`,
+      `should prefix the output when run with one --verbose`,
       makeTemporaryEnv(
         {
           private: true,
@@ -212,21 +260,102 @@ describe(`Commands`, () => {
         },
         async ({path, run}) => {
           await setupWorkspaces(path);
+          await run(`install`);
 
-          let code;
-          let stdout;
-          let stderr;
+          await expect(run(`workspaces`, `foreach`, `--all`, `--verbose`, `run`, `print`)).resolves.toEqual({
+            code: 0,
+            stderr: ``,
+            stdout: [
+              `[workspace-a]: Test Workspace A\n`,
+              `[workspace-b]: Test Workspace B\n`,
+              `[workspace-c]: Test Workspace C\n`,
+              `[workspace-d]: Test Workspace D\n`,
+              `[workspace-e]: Test Workspace E\n`,
+              `[workspace-f]: Test Workspace F\n`,
+              `[workspace-g]: Test Workspace G\n`,
+              ...forEachVerboseDone,
+            ].join(``),
+          });
+        },
+      ),
+    );
 
-          try {
-            await run(`install`);
-            ({code, stdout, stderr} = await run(`workspaces`, `foreach`, `--verbose`, `run`, `print`));
-          } catch (error) {
-            ({code, stdout, stderr} = error);
-          }
+    test(
+      `should prefix the output and include timing information when run with -vv (two verbose levels)`,
+      makeTemporaryEnv(
+        {
+          private: true,
+          workspaces: [`packages/*`],
+        },
+        async ({path, run}) => {
+          await setupWorkspaces(path);
+          await run(`install`);
 
-          await expect({code, stdout, stderr}).toMatchSnapshot();
-        }
-      )
+          await expect(run(`workspaces`, `foreach`, `--all`, `-vv`, `run`, `print`)).resolves.toEqual({
+            code: 0,
+            stderr: ``,
+            stdout: [
+              `[workspace-a]: Process started\n`,
+              `[workspace-a]: Test Workspace A\n`,
+              `[workspace-a]: Process exited (exit code 0)\n`,
+              `\n`,
+              `[workspace-b]: Process started\n`,
+              `[workspace-b]: Test Workspace B\n`,
+              `[workspace-b]: Process exited (exit code 0)\n`,
+              `\n`,
+              `[workspace-c]: Process started\n`,
+              `[workspace-c]: Test Workspace C\n`,
+              `[workspace-c]: Process exited (exit code 0)\n`,
+              `\n`,
+              `[workspace-d]: Process started\n`,
+              `[workspace-d]: Test Workspace D\n`,
+              `[workspace-d]: Process exited (exit code 0)\n`,
+              `\n`,
+              `[workspace-e]: Process started\n`,
+              `[workspace-e]: Test Workspace E\n`,
+              `[workspace-e]: Process exited (exit code 0)\n`,
+              `\n`,
+              `[workspace-f]: Process started\n`,
+              `[workspace-f]: Test Workspace F\n`,
+              `[workspace-f]: Process exited (exit code 0)\n`,
+              `\n`,
+              `[workspace-g]: Process started\n`,
+              `[workspace-g]: Test Workspace G\n`,
+              `[workspace-g]: Process exited (exit code 0)\n`,
+              ...forEachVerboseDone,
+            ].join(``),
+          });
+        },
+      ),
+    );
+
+    test(
+      `should not include the prefix or a ➤ character when run with --no-verbose`,
+      makeTemporaryEnv(
+        {
+          private: true,
+          workspaces: [`packages/*`],
+        },
+        async ({path, run}) => {
+          await setupWorkspaces(path);
+          await run(`install`);
+
+          await expect(run(`workspaces`, `foreach`, `--all`, `--no-verbose`, `run`, `print`)).resolves.toEqual({
+            code: 0,
+            stderr: ``,
+            stdout: [
+              `Test Workspace A\n`,
+              `Test Workspace B\n`,
+              `Test Workspace C\n`,
+              `Test Workspace D\n`,
+              `Test Workspace E\n`,
+              `Test Workspace F\n`,
+              `Test Workspace G\n`,
+              ...forEachVerboseDone,
+            ].join(``),
+          });
+        },
+      ),
     );
 
     test(
@@ -238,21 +367,65 @@ describe(`Commands`, () => {
         },
         async ({path, run}) => {
           await setupWorkspaces(path);
+          await run(`install`);
 
-          let code;
-          let stdout;
-          let stderr;
+          await expect(run(`workspaces`, `foreach`, `--all`, `-vv`, `--include`, `workspace-a`, `--include`, `packages/workspace-b`, `run`, `print`)).resolves.toEqual({
+            code: 0,
+            stderr: ``,
+            stdout: [
+              `[workspace-a]: Process started\n`,
+              `[workspace-a]: Test Workspace A\n`,
+              `[workspace-a]: Process exited (exit code 0)\n`,
+              `\n`,
+              `[workspace-b]: Process started\n`,
+              `[workspace-b]: Test Workspace B\n`,
+              `[workspace-b]: Process exited (exit code 0)\n`,
+              ...forEachVerboseDone,
+            ].join(``),
+          });
+        },
+      ),
+    );
 
-          try {
-            await run(`install`);
-            ({code, stdout, stderr} = await run(`workspaces`, `foreach`, `--verbose`, `--include`, `workspace-a`, `--include`, `workspace-b`, `run`, `print`));
-          } catch (error) {
-            ({code, stdout, stderr} = error);
-          }
+    test(
+      `should only run the scripts on workspaces that match the --include path list with globs`,
+      makeTemporaryEnv(
+        {
+          private: true,
+          workspaces: [`packages/*`],
+        },
+        async ({path, run}) => {
+          await setupWorkspaces(path);
+          await run(`install`);
 
-          await expect({code, stdout, stderr}).toMatchSnapshot();
-        }
-      )
+          await expect(run(`workspaces`, `foreach`, `--all`, `-vv`, `--include`, `packages/workspace-c/**`, `run`, `print`)).resolves.toEqual({
+            code: 0,
+            stderr: ``,
+            stdout: [
+              `[workspace-c]: Process started\n`,
+              `[workspace-c]: Test Workspace C\n`,
+              `[workspace-c]: Process exited (exit code 0)\n`,
+              `\n`,
+              `[workspace-d]: Process started\n`,
+              `[workspace-d]: Test Workspace D\n`,
+              `[workspace-d]: Process exited (exit code 0)\n`,
+              `\n`,
+              `[workspace-e]: Process started\n`,
+              `[workspace-e]: Test Workspace E\n`,
+              `[workspace-e]: Process exited (exit code 0)\n`,
+              `\n`,
+              `[workspace-f]: Process started\n`,
+              `[workspace-f]: Test Workspace F\n`,
+              `[workspace-f]: Process exited (exit code 0)\n`,
+              `\n`,
+              `[workspace-g]: Process started\n`,
+              `[workspace-g]: Test Workspace G\n`,
+              `[workspace-g]: Process exited (exit code 0)\n`,
+              ...forEachVerboseDone,
+            ].join(``),
+          });
+        },
+      ),
     );
 
     test(
@@ -264,21 +437,36 @@ describe(`Commands`, () => {
         },
         async ({path, run}) => {
           await setupWorkspaces(path);
+          await run(`install`);
 
-          let code;
-          let stdout;
-          let stderr;
-
-          try {
-            await run(`install`);
-            ({code, stdout, stderr} = await run(`workspaces`, `foreach`, `--verbose`, `--exclude`, `workspace-a`, `--exclude`, `workspace-b`, `run`, `print`));
-          } catch (error) {
-            ({code, stdout, stderr} = error);
-          }
-
-          await expect({code, stdout, stderr}).toMatchSnapshot();
-        }
-      )
+          await expect(run(`workspaces`, `foreach`, `--all`, `-vv`, `--exclude`, `workspace-a`, `--exclude`, `packages/workspace-b`, `run`, `print`)).resolves.toEqual({
+            code: 0,
+            stderr: ``,
+            stdout: [
+              `[workspace-c]: Process started\n`,
+              `[workspace-c]: Test Workspace C\n`,
+              `[workspace-c]: Process exited (exit code 0)\n`,
+              `\n`,
+              `[workspace-d]: Process started\n`,
+              `[workspace-d]: Test Workspace D\n`,
+              `[workspace-d]: Process exited (exit code 0)\n`,
+              `\n`,
+              `[workspace-e]: Process started\n`,
+              `[workspace-e]: Test Workspace E\n`,
+              `[workspace-e]: Process exited (exit code 0)\n`,
+              `\n`,
+              `[workspace-f]: Process started\n`,
+              `[workspace-f]: Test Workspace F\n`,
+              `[workspace-f]: Process exited (exit code 0)\n`,
+              `\n`,
+              `[workspace-g]: Process started\n`,
+              `[workspace-g]: Test Workspace G\n`,
+              `[workspace-g]: Process exited (exit code 0)\n`,
+              ...forEachVerboseDone,
+            ].join(``),
+          });
+        },
+      ),
     );
 
     test(
@@ -293,24 +481,28 @@ describe(`Commands`, () => {
         },
         async ({path, run}) => {
           await setupWorkspaces(path);
+          await run(`install`);
 
-          let code;
-          let stdout;
-          let stderr;
-
-          try {
-            await run(`install`);
-            ({code, stdout, stderr} = await run(`print`));
-          } catch (error) {
-            ({code, stdout, stderr} = error);
-          }
-
-          await expect({code, stdout, stderr}).toMatchSnapshot();
-        }
-      )
+          await expect(run(`print`)).resolves.toEqual({
+            code: 0,
+            stderr: ``,
+            stdout: [
+              `Test Workspace A\n`,
+              `Test Workspace B\n`,
+              `Test Workspace C\n`,
+              `Test Workspace D\n`,
+              `Test Workspace E\n`,
+              `Test Workspace F\n`,
+              `Test Workspace G\n`,
+              ...forEachVerboseDone,
+            ].join(``),
+          });
+        },
+      ),
     );
 
-    test(
+    // Clipanion doesn't support this yet
+    test.skip(
       `should throw an error when using --jobs without --parallel`,
       makeTemporaryEnv(
         {
@@ -319,15 +511,15 @@ describe(`Commands`, () => {
         },
         async ({path, run}) => {
           await setupWorkspaces(path);
-
           await run(`install`);
-          await expect(run(`workspaces`, `foreach`, `--jobs`, `2`, `run`, `print`)).rejects.toThrowError(/parallel must be set/);
-        }
-      )
+
+          await expect(run(`workspaces`, `foreach`, `--all`, `--jobs`, `2`, `run`, `print`)).rejects.toThrow(/parallel must be set/);
+        },
+      ),
     );
 
     test(
-      `should throw an error when using --jobs with a value lower than 2`,
+      `should throw an error when using --jobs with a value lower than 1`,
       makeTemporaryEnv(
         {
           private: true,
@@ -335,11 +527,36 @@ describe(`Commands`, () => {
         },
         async ({path, run}) => {
           await setupWorkspaces(path);
-
           await run(`install`);
-          await expect(run(`workspaces`, `foreach`, `--parallel`, `--jobs`, `1`, `run`, `print`)).rejects.toThrowError(/jobs must be greater/);
-        }
-      )
+
+          await expect(run(`workspaces`, `foreach`, `--all`, `--parallel`, `--jobs`, `0`, `run`, `print`)).rejects.toThrow(/to be at least 1 \(got 0\)/);
+        },
+      ),
+    );
+
+    test(
+      `should start all the processes at once when --jobs is unlimited`,
+      makeTemporaryEnv(
+        {
+          private: true,
+          workspaces: [`packages/*`],
+        },
+        async ({path, run}) => {
+          await setupWorkspaces(path);
+          await run(`install`);
+
+          const flagPath = ppath.join(path, `test`);
+          await xfs.writeFilePromise(flagPath, ``);
+          const nFlagPath = npath.fromPortablePath(flagPath);
+
+          // When they start, each job validates that the flag file exists. If it does,
+          // wait for 1s then removes it. The idea is that if the jobs aren't all running
+          // in parallel, then the file will be removed before queued jobs start. The sleep
+          // ensures we give a bit of time for all jobs to start.
+
+          await run(`workspaces`, `foreach`, `--all`, `--parallel`, `--jobs`, `unlimited`, `-vv`, `node`, `-e`, `fs.readFileSync(${JSON.stringify(nFlagPath)}); setTimeout(() => {try {fs.unlinkSync(${JSON.stringify(nFlagPath)})} catch {}}, 1000)`);
+        },
+      ),
     );
 
     test(`can run on public workspaces only`, makeTemporaryEnv(
@@ -348,8 +565,6 @@ describe(`Commands`, () => {
         workspaces: [`packages/*`],
       },
       async ({path, run}) => {
-        await writeFile(`${path}/.yarnrc.yml`, `plugins:\n  - ${JSON.stringify(require.resolve(`@yarnpkg/monorepo/scripts/plugin-workspace-tools.js`))}\n`);
-
         await writeJson(`${path}/packages/package-a/package.json`, {
           name: `workspace-a`,
           version: `1.0.0`,
@@ -376,19 +591,18 @@ describe(`Commands`, () => {
           },
         });
 
-        let code;
-        let stdout;
-        let stderr;
+        await run(`install`);
 
-        try {
-          await run(`install`);
-          ({code, stdout, stderr} = await run(`workspaces`, `foreach`, `--no-private`, `run`, `print`));
-        } catch (error) {
-          ({code, stdout, stderr} = error);
-        }
-
-        await expect({code, stdout, stderr}).toMatchSnapshot();
-      }
+        await expect(run(`workspaces`, `foreach`, `--all`, `--no-private`, `run`, `print`)).resolves.toEqual({
+          code: 0,
+          stderr: ``,
+          stdout: [
+            `Test Workspace A\n`,
+            `Test Workspace C\n`,
+            ...forEachVerboseDone,
+          ].join(``),
+        });
+      },
     ));
 
     test(
@@ -401,17 +615,17 @@ describe(`Commands`, () => {
         async ({path, run}) => {
           await setupWorkspaces(path);
 
-          let code;
+          let code = 0;
           try {
             await run(`install`);
-            ({code} = await run(`workspaces`, `foreach`, `run`, `testExit`));
+            await run(`workspaces`, `foreach`, `--all`, `run`, `testExit`);
           } catch (error) {
             ({code} = error);
           }
 
           expect(code).toBe(1);
-        }
-      )
+        },
+      ),
     );
 
     test(
@@ -426,21 +640,25 @@ describe(`Commands`, () => {
         },
         async ({path, run}) => {
           await setupWorkspaces(path);
+          await run(`install`);
 
-          let code;
-          let stdout;
-          let stderr;
-
-          try {
-            await run(`install`);
-            ({code, stdout, stderr} = await run(`workspaces`, `foreach`, `--topological`, `run`, `test:colon`));
-          } catch (error) {
-            ({code, stdout, stderr} = error);
-          }
-
-          await expect({code, stdout, stderr}).toMatchSnapshot();
-        }
-      )
+          await expect(run(`workspaces`, `foreach`, `--all`, `--topological`, `run`, `test:colon`)).resolves.toEqual({
+            code: 0,
+            stderr: ``,
+            stdout: [
+              `One execution\n`,
+              `One execution\n`,
+              `One execution\n`,
+              `One execution\n`,
+              `One execution\n`,
+              `One execution\n`,
+              `One execution\n`,
+              `One execution\n`,
+              ...forEachVerboseDone,
+            ].join(``),
+          });
+        },
+      ),
     );
 
     test(
@@ -450,27 +668,58 @@ describe(`Commands`, () => {
           private: true,
           workspaces: [`packages/*`],
           scripts: {
-            [`test:foo`]: `yarn workspaces foreach run test:bar`,
-            [`test:bar`]: `node -p 'require("path").relative(process.cwd(), process.argv[1]).replace(/\\\\\\\\/g, "/")' "$INIT_CWD"`,
+            [`test:foo`]: `yarn workspaces foreach --all run test:bar`,
+            [`test:bar`]: `node -p 'require("path").relative(process.cwd(), process.argv[1]).replace(/\\\\/g, "/")' "$INIT_CWD"`,
           },
         },
         async ({path, run}) => {
           await setupWorkspaces(path);
+          await run(`install`);
 
-          let code;
-          let stdout;
-          let stderr;
+          await expect(run(`test:foo`)).resolves.toEqual({
+            code: 0,
+            stderr: ``,
+            stdout: [
+              `\n`,
+              `packages/workspace-a\n`,
+              `packages/workspace-b\n`,
+              `packages/workspace-c\n`,
+              `packages/workspace-c/packages/workspace-d\n`,
+              `packages/workspace-c/packages/workspace-d/packages/workspace-e\n`,
+              `packages/workspace-c/packages/workspace-f\n`,
+              `packages/workspace-c/packages/workspace-g\n`,
+              ...forEachVerboseDone,
+            ].join(``),
+          });
+        },
+      ),
+    );
 
-          try {
-            await run(`install`);
-            ({code, stdout, stderr} = await run(`test:foo`));
-          } catch (error) {
-            ({code, stdout, stderr} = error);
-          }
+    test(
+      `should handle global scripts getting downgraded to a normal script`,
+      makeTemporaryEnv(
+        {
+          private: true,
+          workspaces: [`packages/*`],
+          scripts: {
+            [`g:echo`]: `echo root workspace`,
+          },
+        },
+        async ({path, run}) => {
+          await setupWorkspaces(path);
+          await run(`install`);
 
-          await expect({code, stdout, stderr}).toMatchSnapshot();
-        }
-      )
+          await expect(run(`workspaces`, `foreach`, `--all`, `--topological`, `run`, `g:echo`)).resolves.toEqual({
+            code: 0,
+            stderr: ``,
+            stdout: [
+              `root workspace\n`,
+              `Test Workspace G\n`,
+              ...forEachVerboseDone,
+            ].join(``),
+          });
+        },
+      ),
     );
 
     test(
@@ -482,21 +731,182 @@ describe(`Commands`, () => {
         },
         async ({path, run}) => {
           await setupWorkspaces(path);
+          await run(`install`);
 
-          let code;
-          let stdout;
-          let stderr;
+          await expect(run(`workspaces`, `foreach`, `--recursive`, `--topological`, `run`, `print`, {cwd: `${path}/packages/workspace-b`})).resolves.toEqual({
+            code: 0,
+            stderr: ``,
+            stdout: [
+              `Test Workspace A\n`,
+              `Test Workspace C\n`,
+              `Test Workspace B\n`,
+              ...forEachVerboseDone,
+            ].join(``),
+          });
+        },
+      ),
+    );
 
-          try {
-            await run(`install`);
-            ({code, stdout, stderr} = await run(`workspaces`, `foreach`, `--recursive`, `--topological`, `run`, `print`, {cwd: `${path}/packages/workspace-b`}));
-          } catch (error) {
-            ({code, stdout, stderr} = error);
-          }
+    test(
+      `should include dependencies of workspaces matching the from filter if using --from and --recursive`,
+      makeTemporaryEnv(
+        {
+          private: true,
+          workspaces: [`packages/*`],
+        },
+        async ({path, run}) => {
+          await setupWorkspaces(path);
+          await run(`install`);
 
-          await expect({code, stdout, stderr}).toMatchSnapshot();
-        }
-      )
+          await expect(run(`workspaces`, `foreach`, `--recursive`, `--topological`, `--from`, `{workspace-a,workspace-b,workspace-g}`, `run`, `print`, {cwd: path})).resolves.toEqual({
+            code: 0,
+            stderr: ``,
+            stdout: [
+              `Test Workspace A\n`,
+              `Test Workspace C\n`,
+              `Test Workspace B\n`,
+              `Test Workspace G\n`,
+              ...forEachVerboseDone,
+            ].join(``),
+          });
+        },
+      ),
+    );
+
+    test(
+      `--since runs on no workspaces if there have been no changes`,
+      makeWorkspacesForeachSinceEnv(async ({run}) => {
+        await expect(run(`workspaces`, `foreach`, `--since`, `run`, `print`)).resolves.toEqual({
+          code: 0,
+          stderr: ``,
+          stdout: [
+            ...forEachVerboseDone,
+          ].join(``),
+        });
+      }),
+    );
+
+    test(
+      `--since runs only on changed workspaces`,
+      makeWorkspacesForeachSinceEnv(async ({path, run}) => {
+        await writeJson(`${path}/packages/workspace-a/delta.json`, {});
+
+        await expect(run(`workspaces`, `foreach`, `--since`, `run`, `print`)).resolves.toEqual({
+          code: 0,
+          stderr: ``,
+          stdout: [
+            `Test Workspace A\n`,
+            ...forEachVerboseDone,
+          ].join(``),
+        });
+      }),
+    );
+
+    test(
+      `--since runs on no workspaces if there are no staged or unstaged changes on the default branch`,
+      makeWorkspacesForeachSinceEnv(async ({git, path, run}) => {
+        await writeJson(`${path}/packages/workspace-a/delta.json`, {});
+
+        await git(`add`, `.`);
+        await git(`commit`, `-m`, `wip`);
+
+        await expect(run(`workspaces`, `foreach`, `--since`, `run`, `print`)).resolves.toEqual({
+          code: 0,
+          stderr: ``,
+          stdout: [
+            ...forEachVerboseDone,
+          ].join(``),
+        });
+      }),
+    );
+
+    test(
+      `--since runs on workspaces changed since commit`,
+      makeWorkspacesForeachSinceEnv(async ({git, path, run}) => {
+        await writeJson(`${path}/packages/workspace-a/delta.json`, {});
+
+        await git(`add`, `.`);
+        await git(`commit`, `-m`, `wip`);
+
+        const ref = (await git(`rev-parse`, `HEAD`)).stdout.trim();
+
+        await writeJson(`${path}/packages/workspace-b/delta.json`, {});
+        await writeJson(`${path}/packages/workspace-c/delta.json`, {});
+
+        await expect(run(`workspaces`, `foreach`, `--since=${ref}`, `run`, `print`)).resolves.toEqual({
+          code: 0,
+          stderr: ``,
+          stdout: [
+            `Test Workspace B\n`,
+            `Test Workspace C\n`,
+            ...forEachVerboseDone,
+          ].join(``),
+        });
+      }),
+    );
+
+    test(
+      `--since runs on workspaces changed since branching from the default branch`,
+      makeWorkspacesForeachSinceEnv(async ({git, path, run}) => {
+        await writeJson(`${path}/packages/workspace-a/delta.json`, {});
+
+        await git(`add`, `.`);
+        await git(`commit`, `-m`, `wip`);
+        await git(`checkout`, `-b`, `feature`);
+
+        await writeJson(`${path}/packages/workspace-b/delta.json`, {});
+        await writeJson(`${path}/packages/workspace-c/delta.json`, {});
+
+        await expect(run(`workspaces`, `foreach`, `--since`, `run`, `print`)).resolves.toEqual({
+          code: 0,
+          stderr: ``,
+          stdout: [
+            `Test Workspace B\n`,
+            `Test Workspace C\n`,
+            ...forEachVerboseDone,
+          ].join(``),
+        });
+      }),
+    );
+
+    test(
+      `--since --recursive runs on workspaces changed and their dependents`,
+      makeWorkspacesForeachSinceEnv(async ({git, path, run}) => {
+        await writeJson(`${path}/packages/workspace-a/delta.json`, {});
+
+        await expect(run(`workspaces`, `foreach`, `--since`, `--recursive`, `run`, `print`)).resolves.toEqual({
+          code: 0,
+          stderr: ``,
+          stdout: [
+            `Test Workspace A\n`,
+            `Test Workspace B\n`,
+            `Test Workspace C\n`,
+            `Test Workspace D\n`,
+            `Test Workspace E\n`,
+            `Test Workspace F\n`,
+            ...forEachVerboseDone,
+          ].join(``),
+        });
+      }),
+    );
+
+    test(
+      `it should run on workspaces with matching binaries`,
+      makeTemporaryEnv(
+        {
+          dependencies: {
+            'has-bin-entries': `1.0.0`,
+          },
+        },
+        async ({run}) => {
+          await run(`install`);
+
+          await expect(run(`workspaces`, `foreach`, `--all`, `run`, `has-bin-entries`, `binary-executed`)).resolves.toMatchObject({
+            code: 0,
+            stdout: expect.stringContaining(`binary-executed`),
+          });
+        },
+      ),
     );
   });
 });
@@ -534,4 +944,29 @@ function getClientContent(mutex, name) {
 
     main();
   `;
+}
+
+function makeWorkspacesForeachSinceEnv(cb) {
+  return makeTemporaryEnv({
+    private: true,
+    workspaces: [`packages/*`],
+  }, async ({path, run, ...rest}) => {
+    await setupWorkspaces(path);
+
+    const git = (...args) => execFile(`git`, args, {cwd: path});
+
+    await run(`install`);
+
+    await git(`init`, `.`);
+
+    // Otherwise we can't always commit
+    await git(`config`, `user.name`, `John Doe`);
+    await git(`config`, `user.email`, `john.doe@example.org`);
+    await git(`config`, `commit.gpgSign`, `false`);
+
+    await git(`add`, `.`);
+    await git(`commit`, `-m`, `First commit`);
+
+    await cb({path, run, ...rest, git});
+  });
 }

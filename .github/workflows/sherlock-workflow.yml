@@ -1,37 +1,10 @@
-on: [issues]
+on:
+  workflow_dispatch:
 
-name: 'Sherlock for Yarn'
+name: Debuggable Container
 jobs:
-  issue:
-    name: 'Running Sherlock'
+  debug:
     runs-on: ubuntu-latest
 
     steps:
-    - uses: actions/checkout@master
-
-    - name: 'Use Node.js 10.x'
-      uses: actions/setup-node@master
-      with:
-        node-version: 10.x
-
-    - name: 'Always use the latest sherlock'
-      run: |
-        node ./scripts/run-yarn.js add @arcanis/sherlock
-      shell: bash
-
-    - name: 'Sherlock Payload'
-      uses: ./scripts/actions/local-yarn-command
-      with:
-        args: 'sherlock payload'
-
-    - name: 'Sherlock Execution'
-      uses: ./scripts/actions/local-yarn-command
-      with:
-        args: 'sherlock exec'
-
-    - name: 'Sherlock Reporting'
-      uses: ./scripts/actions/local-yarn-command
-      with:
-        args: 'sherlock report'
-      env:
-        GITHUB_TOKEN: ${{secrets.YARNBOT_TOKEN}}
+    - uses: actions/checkout@v4

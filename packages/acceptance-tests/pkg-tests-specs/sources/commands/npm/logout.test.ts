@@ -48,7 +48,7 @@ describe(`Commands`, () => {
         let stderr: string;
 
         try {
-          // @ts-expect-error
+          // @ts-expect-error - reason TBS
           ({code, stdout, stderr} = await run(`npm`, `logout`, {
             env: {
               HOME: homePath,
@@ -73,7 +73,7 @@ describe(`Commands`, () => {
         });
 
         expect({code, stdout, stderr}).toMatchSnapshot();
-      })
+      }),
     );
 
     it(
@@ -107,7 +107,7 @@ describe(`Commands`, () => {
         let stderr: string;
 
         try {
-          // @ts-expect-error
+          // @ts-expect-error - reason TBS
           ({code, stdout, stderr} = await run(`npm`, `logout`, `--all`, {
             env: {
               HOME: homePath,
@@ -129,7 +129,7 @@ describe(`Commands`, () => {
         });
 
         expect({code, stdout, stderr}).toMatchSnapshot();
-      })
+      }),
     );
 
     it(
@@ -155,7 +155,7 @@ describe(`Commands`, () => {
         let stderr: string;
 
         try {
-          // @ts-expect-error
+          // @ts-expect-error - reason TBS
           ({code, stdout, stderr} = await run(`npm`, `logout`, `--publish`, {
             env: {
               HOME: homePath,
@@ -177,7 +177,7 @@ describe(`Commands`, () => {
         });
 
         expect({code, stdout, stderr}).toMatchSnapshot();
-      })
+      }),
     );
 
     it(
@@ -202,7 +202,7 @@ describe(`Commands`, () => {
         let stderr: string;
 
         try {
-          // @ts-expect-error
+          // @ts-expect-error - reason TBS
           ({code, stdout, stderr} = await run(`npm`, `logout`, `--scope`, FAKE_FIRST_SCOPE, {
             env: {
               HOME: homePath,
@@ -223,7 +223,7 @@ describe(`Commands`, () => {
         });
 
         expect({code, stdout, stderr}).toMatchSnapshot();
-      })
+      }),
     );
   });
 });

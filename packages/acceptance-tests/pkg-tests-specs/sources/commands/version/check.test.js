@@ -149,10 +149,6 @@ function makeVersionCheckEnv(cb) {
   return makeTemporaryEnv({
     private: true,
     workspaces: [`packages/*`],
-  }, {
-    plugins: [
-      require.resolve(`@yarnpkg/monorepo/scripts/plugin-version.js`),
-    ],
   }, async ({path, run, ...rest}) => {
     const git = (...args) => execFile(`git`, args, {cwd: path});
 
@@ -177,7 +173,7 @@ function makeVersionCheckEnv(cb) {
 
     await run(`install`);
 
-    await git(`init`, `.`);
+    await git(`init`, `--initial-branch=master`);
 
     // Otherwise we can't always commit
     await git(`config`, `user.name`, `John Doe`);

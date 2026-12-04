@@ -1,37 +1,47 @@
-import {BaseCommand, WorkspaceRequiredError}                          from '@yarnpkg/cli';
-import {Configuration, LocatorHash, Package, formatUtils, Descriptor} from '@yarnpkg/core';
-import {IdentHash, Project}                                           from '@yarnpkg/core';
-import {miscUtils, structUtils, treeUtils}                            from '@yarnpkg/core';
-import {Command, Usage}                                               from 'clipanion';
+import {BaseCommand, WorkspaceRequiredError}                                   from '@yarnpkg/cli';
+import {Configuration, Descriptor, LocatorHash, Package, Project, semverUtils} from '@yarnpkg/core';
+import {formatUtils, miscUtils, structUtils, treeUtils}                        from '@yarnpkg/core';
+import {Command, Option, Usage, UsageError}                                    from 'clipanion';
 
 // eslint-disable-next-line arca/no-default-export
 export default class WhyCommand extends BaseCommand {
-  @Command.String()
-  package!: string;
-
-  @Command.Boolean(`-R,--recursive`, {description: `List, for each workspace, what are all the paths that lead to the dependency`})
-  recursive: boolean = false;
-
-  @Command.Boolean(`--json`, {description: `Format the output as an NDJSON stream`})
-  json: boolean = false;
-
-  @Command.Boolean(`--peers`, {description: `Also print the peer dependencies that match the specified name`})
-  peers: boolean = false;
+  static paths = [
+    [`why`],
+  ];
 
   static usage: Usage = Command.Usage({
     description: `display the reason why a package is needed`,
     details: `
-      This command prints the exact reasons why a package appears in the dependency tree.
+      This command prints the exact reasons why a package appears in the dependency tree. Specify a version or range to determine why the dependency tree contains a specific version of a package. This is particularly useful when trying to find out why your project depends on lower versions.
 
       If \`-R,--recursive\` is set, the listing will go in depth and will list, for each workspaces, what are all the paths that lead to the dependency. Note that the display is somewhat optimized in that it will not print the package listing twice for a single package, so if you see a leaf named "Foo" when looking for "Bar", it means that "Foo" already got printed higher in the tree.
     `,
     examples: [[
       `Explain why lodash is used in your project`,
       `$0 why lodash`,
+    ], [
+      `Explain why version 3.3.1 of lodash is in your project`,
+      `$0 why lodash@3.3.1`,
+    ], [
+      `Explain why version 3.X of lodash is in your project`,
+      `$0 why lodash@^3`,
     ]],
   });
 
-  @Command.Path(`why`)
+  recursive = Option.Boolean(`-R,--recursive`, false, {
+    description: `List, for each workspace, what are all the paths that lead to the dependency`,
+  });
+
+  json = Option.Boolean(`--json`, false, {
+    description: `Format the output as an NDJSON stream`,
+  });
+
+  peers = Option.Boolean(`--peers`, false, {
+    description: `Also print the peer dependencies that match the specified name`,
+  });
+
+  package = Option.String();
+
   async execute() {
     const configuration = await Configuration.find(this.context.cwd, this.context.plugins);
     const {project, workspace} = await Project.find(configuration, this.context.cwd);
@@ -41,11 +51,13 @@ export default class WhyCommand extends BaseCommand {
 
     await project.restoreInstallState();
 
-    const identHash = structUtils.parseIdent(this.package).identHash;
+    const descriptor = structUtils.parseDescriptor(this.package, false);
+    if (descriptor.range !== `unknown` && semverUtils.validRange(descriptor.range) === null)
+      throw new UsageError(`Expected a valid semver range, got ${descriptor.range}`);
 
     const whyTree = this.recursive
-      ? whyRecursive(project, identHash, {configuration, peers: this.peers})
-      : whySimple(project, identHash, {configuration, peers: this.peers});
+      ? whyRecursive(project, descriptor, {configuration, peers: this.peers})
+      : whySimple(project, descriptor, {configuration, peers: this.peers});
 
     treeUtils.emitTree(whyTree, {
       configuration,
@@ -56,7 +68,7 @@ export default class WhyCommand extends BaseCommand {
   }
 }
 
-function whySimple(project: Project, identHash: IdentHash, {configuration, peers}: {configuration: Configuration, peers: boolean}) {
+function whySimple(project: Project, targetPkg: Descriptor, {configuration, peers}: {configuration: Configuration, peers: boolean}) {
   const sortedPackages = miscUtils.sortMap(project.storedPackages.values(), pkg => {
     return structUtils.stringifyLocator(pkg);
   });
@@ -69,7 +81,7 @@ function whySimple(project: Project, identHash: IdentHash, {configuration, peers
     const node: treeUtils.TreeNode | null = null;
 
     for (const dependency of pkg.dependencies.values()) {
-      if (!peers && pkg.peerDependencies.has(dependency.identHash))
+      if (!peers && isVirtualPeerDependency(pkg, dependency))
         continue;
 
       const resolution = project.storedResolutions.get(dependency.descriptorHash);
@@ -80,7 +92,11 @@ function whySimple(project: Project, identHash: IdentHash, {configuration, peers
       if (!nextPkg)
         throw new Error(`Assertion failed: The package should have been registered`);
 
-      if (nextPkg.identHash !== identHash)
+
+      if (!structUtils.areIdentsEqual(nextPkg, targetPkg))
+        continue;
+
+      if (!structUtils.isPackageInRange(nextPkg, targetPkg.range))
         continue;
 
       if (node === null) {
@@ -99,7 +115,7 @@ function whySimple(project: Project, identHash: IdentHash, {configuration, peers
   return root;
 }
 
-function whyRecursive(project: Project, identHash: IdentHash, {configuration, peers}: {configuration: Configuration, peers: boolean}) {
+function whyRecursive(project: Project, targetPkg: Descriptor, {configuration, peers}: {configuration: Configuration, peers: boolean}) {
   const sortedWorkspaces = miscUtils.sortMap(project.workspaces, workspace => {
     return structUtils.stringifyLocator(workspace.anchoredLocator);
   });
@@ -113,18 +129,15 @@ function whyRecursive(project: Project, identHash: IdentHash, {configuration, pe
 
     seen.add(pkg.locatorHash);
 
-    if (pkg.identHash === identHash) {
+    if (structUtils.areIdentsEqual(pkg, targetPkg) && structUtils.isPackageInRange(pkg, targetPkg.range)) {
       dependents.add(pkg.locatorHash);
       return true;
     }
 
     let depends = false;
 
-    if (pkg.identHash === identHash)
-      depends = true;
-
     for (const dependency of pkg.dependencies.values()) {
-      if (!peers && pkg.peerDependencies.has(dependency.identHash))
+      if (!peers && isVirtualPeerDependency(pkg, dependency))
         continue;
 
       const resolution = project.storedResolutions.get(dependency.descriptorHash);
@@ -146,13 +159,8 @@ function whyRecursive(project: Project, identHash: IdentHash, {configuration, pe
     return depends;
   };
 
-  for (const workspace of sortedWorkspaces) {
-    const pkg = project.storedPackages.get(workspace.anchoredLocator.locatorHash);
-    if (!pkg)
-      throw new Error(`Assertion failed: The package should have been registered`);
-
-    markAllDependents(pkg);
-  }
+  for (const workspace of sortedWorkspaces)
+    markAllDependents(workspace.anchoredPackage);
 
   const printed: Set<LocatorHash> = new Set();
 
@@ -176,6 +184,11 @@ function whyRecursive(project: Project, identHash: IdentHash, {configuration, pe
     const key = structUtils.stringifyLocator(pkg);
     parentChildren[key] = node;
 
+    // We don't want to print the children of our transitive workspace
+    // dependencies, as they will be printed in their own top-level branch
+    if (dependency !== null && project.tryWorkspaceByLocator(pkg))
+      return;
+
     // We don't want to reprint the children for a package that already got
     // printed as part of another branch
     if (printed.has(pkg.locatorHash))
@@ -183,13 +196,8 @@ function whyRecursive(project: Project, identHash: IdentHash, {configuration, pe
 
     printed.add(pkg.locatorHash);
 
-    // We don't want to print the children of our transitive workspace
-    // dependencies, as they will be printed in their own top-level branch
-    if (dependency !== null && project.tryWorkspaceByLocator(pkg))
-      return;
-
     for (const dependency of pkg.dependencies.values()) {
-      if (!peers && pkg.peerDependencies.has(dependency.identHash))
+      if (!peers && isVirtualPeerDependency(pkg, dependency))
         continue;
 
       const resolution = project.storedResolutions.get(dependency.descriptorHash);
@@ -204,13 +212,12 @@ function whyRecursive(project: Project, identHash: IdentHash, {configuration, pe
     }
   };
 
-  for (const workspace of sortedWorkspaces) {
-    const pkg = project.storedPackages.get(workspace.anchoredLocator.locatorHash);
-    if (!pkg)
-      throw new Error(`Assertion failed: The package should have been registered`);
-
-    printAllDependents(pkg, rootChildren, null);
-  }
+  for (const workspace of sortedWorkspaces)
+    printAllDependents(workspace.anchoredPackage, rootChildren, null);
 
   return root;
+}
+
+function isVirtualPeerDependency(pkg: Package, dependency: Descriptor) {
+  return structUtils.isVirtualLocator(pkg) && pkg.peerDependencies.has(dependency.identHash);
 }

@@ -1,20 +1,25 @@
 import {Configuration, Descriptor, Project, ResolveOptions, ThrowReport, structUtils, Locator, Cache, LocatorHash} from '@yarnpkg/core';
-import {PortablePath, xfs, ppath, Filename}                                                                        from '@yarnpkg/fslib';
+import {PortablePath, xfs, ppath}                                                                                  from '@yarnpkg/fslib';
 import NpmPlugin                                                                                                   from '@yarnpkg/plugin-npm';
 import PatchPlugin                                                                                                 from '@yarnpkg/plugin-patch';
 
 import CompatPlugin                                                                                                from '../sources/index';
 
 function getConfiguration(p: PortablePath) {
-  return Configuration.create(p, p, new Map([
+  const configuration = Configuration.create(p, p, new Map([
     [`@yarnpkg/plugin-compat`, CompatPlugin],
     [`@yarnpkg/plugin-npm`, NpmPlugin],
     [`@yarnpkg/plugin-patch`, PatchPlugin],
   ]));
+
+  // The compatibility matrix intentionally checks prereleases such as TypeScript RCs.
+  configuration.use(`<tests>`, {npmMinimalAgeGate: `0`}, p, {overwrite: true});
+
+  return configuration;
 }
 
 async function createProject(configuration: Configuration, p: PortablePath, manifest: object = {}) {
-  await xfs.writeFilePromise(ppath.join(p, `package.json` as Filename), JSON.stringify(manifest));
+  await xfs.writeFilePromise(ppath.join(p, `package.json`), JSON.stringify(manifest));
 
   return Project.find(configuration, p);
 }
@@ -27,7 +32,8 @@ async function getDescriptorCandidates(descriptor: Descriptor) {
     const resolver = configuration.makeResolver();
     const resolveOptions: ResolveOptions = {project, resolver, report: new ThrowReport()};
 
-    const candidates = await resolver.getCandidates(descriptor, new Map(), resolveOptions);
+    const normalizedDescriptor = configuration.normalizeDependency(descriptor);
+    const candidates = await resolver.getCandidates(normalizedDescriptor, {}, resolveOptions);
 
     return candidates;
   });
@@ -94,6 +100,8 @@ const TEST_RANGES: Array<[string, Array<string>]> = [
   ], [
     `typescript`, [
       `>=3.2`,
+      `npm:@typescript/typescript6@^6.0.0`,
+      `7.0.1-rc`,
       `latest`,
       `next`,
     ],

@@ -1,15 +1,46 @@
-import {ReportError, MessageName, Resolver, ResolveOptions, MinimalResolveOptions, Manifest, DescriptorHash, Package, miscUtils} from '@yarnpkg/core';
-import {Descriptor, Locator, semverUtils}                                                                                        from '@yarnpkg/core';
-import {LinkType}                                                                                                                from '@yarnpkg/core';
-import {structUtils}                                                                                                             from '@yarnpkg/core';
-import semver                                                                                                                    from 'semver';
+import {ReportError, MessageName, Resolver, ResolveOptions, MinimalResolveOptions, Manifest, Package, miscUtils} from '@yarnpkg/core';
+import {Descriptor, Locator, semverUtils}                                                                        from '@yarnpkg/core';
+import {LinkType}                                                                                                from '@yarnpkg/core';
+import {structUtils}                                                                                             from '@yarnpkg/core';
+import semver                                                                                                    from 'semver';
 
-import {NpmSemverFetcher}                                                                                                        from './NpmSemverFetcher';
-import {PROTOCOL}                                                                                                                from './constants';
-import * as npmHttpUtils                                                                                                         from './npmHttpUtils';
+import {NpmSemverFetcher}                                                                                        from './NpmSemverFetcher';
+import {PROTOCOL}                                                                                                from './constants';
+import {isPackageApproved}                                                                                       from './npmConfigUtils';
+import * as npmHttpUtils                                                                                         from './npmHttpUtils';
 
 const NODE_GYP_IDENT = structUtils.makeIdent(null, `node-gyp`);
 const NODE_GYP_MATCH = /\b(node-gyp|prebuild-install)\b/;
+
+/**
+ * Returns the versions from `versions` that satisfy the given range.
+ *
+ * When `range.raw` is exactly `*` and nothing matched, every published version
+ * is a prerelease (a stable `*` range never matches a prerelease by default).
+ * In that specific case we retry while tolerating prereleases, so the package
+ * can still be resolved until a stable release exists. This stays deliberately
+ * scoped to `*` to avoid changing the semantics of other ranges.
+ * See https://github.com/yarnpkg/berry/issues/6469.
+ */
+export function selectMatchingVersions(range: semver.Range, versions: Array<string>) {
+  const match = (matchRange: semver.Range) => miscUtils.mapAndFilter(versions, version => {
+    try {
+      const candidate = new semverUtils.SemVer(version);
+      if (matchRange.test(candidate)) {
+        return candidate;
+      }
+    } catch { }
+
+    return miscUtils.mapAndFilter.skip;
+  });
+
+  const matched = match(range);
+  if (matched.length > 0 || range.raw !== `*`)
+    return matched;
+
+  // eslint-disable-next-line no-restricted-properties
+  return match(new semver.Range(`*`, {includePrerelease: true}));
+}
 
 export class NpmSemverResolver implements Resolver {
   supportsDescriptor(descriptor: Descriptor, opts: MinimalResolveOptions) {
@@ -39,30 +70,28 @@ export class NpmSemverResolver implements Resolver {
   }
 
   getResolutionDependencies(descriptor: Descriptor, opts: MinimalResolveOptions) {
-    return [];
+    return {};
   }
 
-  async getCandidates(descriptor: Descriptor, dependencies: Map<DescriptorHash, Package>, opts: ResolveOptions) {
+  async getCandidates(descriptor: Descriptor, dependencies: Record<string, Package>, opts: ResolveOptions) {
     const range = semverUtils.validRange(descriptor.range.slice(PROTOCOL.length));
     if (range === null)
       throw new Error(`Expected a valid range, got ${descriptor.range.slice(PROTOCOL.length)}`);
 
-    const registryData = await npmHttpUtils.get(npmHttpUtils.getIdentUrl(descriptor), {
-      configuration: opts.project.configuration,
-      ident: descriptor,
-      jsonResponse: true,
+    const registryData = await npmHttpUtils.getPackageMetadata(descriptor, {
+      cache: opts.fetchOptions?.cache,
+      project: opts.project,
+      version: semver.valid(range.raw) ? range.raw : undefined,
     });
 
-    const candidates = miscUtils.mapAndFilter(Object.keys(registryData.versions), version => {
-      try {
-        const candidate = new semverUtils.SemVer(version);
-        if (range.test(candidate)) {
-          return candidate;
-        }
-      } catch { }
+    const semverCandidates = selectMatchingVersions(range, Object.keys(registryData.versions));
 
-      return miscUtils.mapAndFilter.skip;
+    const candidates = semverCandidates.filter(candidate => {
+      return isPackageApproved({configuration: opts.project.configuration, ident: descriptor, version: candidate.raw, publishTimes: registryData.time});
     });
+
+    if (semverCandidates.length > 0 && candidates.length === 0)
+      throw new ReportError(MessageName.REMOTE_NOT_FOUND, `All versions satisfying "${descriptor.range.slice(PROTOCOL.length)}" are quarantined`);
 
     const noDeprecatedCandidates = candidates.filter(version => {
       return !registryData.versions[version.raw].deprecated;
@@ -89,42 +118,78 @@ export class NpmSemverResolver implements Resolver {
     });
   }
 
-  async getSatisfying(descriptor: Descriptor, references: Array<string>, opts: ResolveOptions) {
+  async getSatisfying(descriptor: Descriptor, dependencies: Record<string, Package>, locators: Array<Locator>, opts: ResolveOptions) {
     const range = semverUtils.validRange(descriptor.range.slice(PROTOCOL.length));
     if (range === null)
       throw new Error(`Expected a valid range, got ${descriptor.range.slice(PROTOCOL.length)}`);
 
-    return references
-      .map(reference => {
-        try {
-          return new semverUtils.SemVer(reference.slice(PROTOCOL.length));
-        } catch {
-          return null;
+    const candidates: Array<{locator: Locator, version: semverUtils.SemVer}> = [];
+
+    for (const locator of locators) {
+      if (locator.identHash !== descriptor.identHash)
+        continue;
+
+      const parsedRange = structUtils.tryParseRange(locator.reference, {requireProtocol: PROTOCOL});
+      if (!parsedRange)
+        continue;
+
+      // The archive url is where the package will be fetched from, so a locator
+      // bound to one only satisfies the descriptor if it's the url the registry
+      // serves for this version. Otherwise a lockfile could pass the
+      // `--check-resolutions` check while pointing the fetch anywhere.
+      if (parsedRange.params?.__archiveUrl) {
+        const registryData = await npmHttpUtils.getPackageMetadata(locator, {
+          cache: opts.fetchOptions?.cache,
+          project: opts.project,
+          version: parsedRange.selector,
+        });
+
+        if (!Object.hasOwn(registryData.versions, parsedRange.selector))
+          continue;
+
+        if (registryData.versions[parsedRange.selector].dist?.tarball !== parsedRange.params.__archiveUrl) {
+          continue;
         }
-      })
-      .filter((version): version is semver.SemVer => version !== null)
-      .filter(version => range.test(version))
-      .sort((a, b) => -a.compare(b))
-      .map(version => structUtils.makeLocator(descriptor, `${PROTOCOL}${version.raw}`));
+      }
+
+      candidates.push({locator, version: new semverUtils.SemVer(parsedRange.selector)});
+    }
+
+    // Route the candidate selection through the same helper as `getCandidates`
+    // so the `*`-only-prerelease case (see issue #6469) resolves consistently
+    // here, which is what `yarn install --check-resolutions` relies on.
+    const matchingVersions = new Set(
+      selectMatchingVersions(range, candidates.map(({version}) => version.raw)).map(version => version.raw),
+    );
+
+    const sortedResults = candidates
+      .filter(({version}) => matchingVersions.has(version.raw))
+      .sort((a, b) => -a.version.compare(b.version))
+      .map(({locator}) => locator);
+
+    return {
+      locators: sortedResults,
+      sorted: true,
+    };
   }
 
   async resolve(locator: Locator, opts: ResolveOptions) {
     const {selector} = structUtils.parseRange(locator.reference);
 
-    const version = semver.clean(selector);
+    const version = semverUtils.clean(selector);
     if (version === null)
       throw new ReportError(MessageName.RESOLVER_NOT_FOUND, `The npm semver resolver got selected, but the version isn't semver`);
 
-    const registryData = await npmHttpUtils.get(npmHttpUtils.getIdentUrl(locator), {
-      configuration: opts.project.configuration,
-      ident: locator,
-      jsonResponse: true,
+    const registryData = await npmHttpUtils.getPackageMetadata(locator, {
+      cache: opts.fetchOptions?.cache,
+      project: opts.project,
+      version,
     });
 
-    if (!Object.prototype.hasOwnProperty.call(registryData, `versions`))
+    if (!Object.hasOwn(registryData, `versions`))
       throw new ReportError(MessageName.REMOTE_INVALID, `Registry returned invalid data for - missing "versions" field`);
 
-    if (!Object.prototype.hasOwnProperty.call(registryData.versions, version))
+    if (!Object.hasOwn(registryData.versions, version))
       throw new ReportError(MessageName.REMOTE_NOT_FOUND, `Registry failed to return reference "${version}"`);
 
     const manifest = new Manifest();
@@ -138,15 +203,10 @@ export class NpmSemverResolver implements Resolver {
       for (const value of manifest.scripts.values()) {
         if (value.match(NODE_GYP_MATCH)) {
           manifest.dependencies.set(NODE_GYP_IDENT.identHash, structUtils.makeDescriptor(NODE_GYP_IDENT, `latest`));
-          opts.report.reportWarning(MessageName.NODE_GYP_INJECTED, `${structUtils.prettyLocator(opts.project.configuration, locator)}: Implicit dependencies on node-gyp are discouraged`);
           break;
         }
       }
     }
-
-    // Show deprecation warnings
-    if (typeof manifest.raw.deprecated === `string`)
-      opts.report.reportWarning(MessageName.DEPRECATED_PACKAGE, `${structUtils.prettyLocator(opts.project.configuration, locator)} is deprecated: ${manifest.raw.deprecated}`);
 
     return {
       ...locator,
@@ -156,7 +216,9 @@ export class NpmSemverResolver implements Resolver {
       languageName: `node`,
       linkType: LinkType.HARD,
 
-      dependencies: manifest.dependencies,
+      conditions: manifest.getConditions(),
+
+      dependencies: opts.project.configuration.normalizeDependencyMap(manifest.dependencies),
       peerDependencies: manifest.peerDependencies,
 
       dependenciesMeta: manifest.dependenciesMeta,

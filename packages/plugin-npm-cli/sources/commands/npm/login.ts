@@ -1,18 +1,16 @@
-import {BaseCommand, openWorkspace}                    from '@yarnpkg/cli';
-import {Configuration, MessageName, Report, miscUtils} from '@yarnpkg/core';
-import {StreamReport}                                  from '@yarnpkg/core';
-import {PortablePath}                                  from '@yarnpkg/fslib';
-import {npmConfigUtils, npmHttpUtils}                  from '@yarnpkg/plugin-npm';
-import {Command, Usage}                                from 'clipanion';
-import {prompt}                                        from 'enquirer';
+import {BaseCommand, openWorkspace}                                                       from '@yarnpkg/cli';
+import {Configuration, MessageName, Report, miscUtils, formatUtils, nodeUtils, httpUtils} from '@yarnpkg/core';
+import {StreamReport}                                                                     from '@yarnpkg/core';
+import {PortablePath}                                                                     from '@yarnpkg/fslib';
+import {npmConfigUtils, npmHttpUtils}                                                     from '@yarnpkg/plugin-npm';
+import {Command, Option, Usage}                                                           from 'clipanion';
+import {prompt}                                                                           from 'enquirer';
 
 // eslint-disable-next-line arca/no-default-export
 export default class NpmLoginCommand extends BaseCommand {
-  @Command.String(`-s,--scope`, {description: `Login to the registry configured for a given scope`})
-  scope?: string;
-
-  @Command.Boolean(`--publish`, {description: `Login to the publish registry`})
-  publish: boolean = false;
+  static paths = [
+    [`npm`, `login`],
+  ];
 
   static usage: Usage = Command.Usage({
     category: `Npm-related commands`,
@@ -36,7 +34,22 @@ export default class NpmLoginCommand extends BaseCommand {
     ]],
   });
 
-  @Command.Path(`npm`, `login`)
+  scope = Option.String(`-s,--scope`, {
+    description: `Login to the registry configured for a given scope`,
+  });
+
+  publish = Option.Boolean(`--publish`, false, {
+    description: `Login to the publish registry`,
+  });
+
+  alwaysAuth = Option.Boolean(`--always-auth`, {
+    description: `Set the npmAlwaysAuth configuration`,
+  });
+
+  webLogin = Option.Boolean(`--web-login`, {
+    description: `Enable web login`,
+  });
+
   async execute() {
     const configuration = await Configuration.find(this.context.cwd, this.context.plugins);
 
@@ -50,24 +63,18 @@ export default class NpmLoginCommand extends BaseCommand {
     const report = await StreamReport.start({
       configuration,
       stdout: this.context.stdout,
+      includeFooter: false,
     }, async report => {
-      const credentials = await getCredentials({
+      const token = await performAuthentication({
         registry,
+        configuration,
         report,
+        webLogin: this.webLogin,
         stdin: this.context.stdin as NodeJS.ReadStream,
         stdout: this.context.stdout as NodeJS.WriteStream,
       });
 
-      const url = `/-/user/org.couchdb.user:${encodeURIComponent(credentials.name)}`;
-      const response = await npmHttpUtils.put(url, credentials, {
-        attemptedAs: credentials.name,
-        configuration,
-        registry,
-        jsonResponse: true,
-        authType: npmHttpUtils.AuthType.NO_AUTH,
-      }) as any;
-
-      await setAuthToken(registry, response.token, {configuration, scope: this.scope});
+      await setAuthToken(registry, token, {alwaysAuth: this.alwaysAuth, scope: this.scope});
       return report.reportInfo(MessageName.UNNAMED, `Successfully logged in`);
     });
 
@@ -88,7 +95,188 @@ export async function getRegistry({scope, publish, configuration, cwd}: {scope?:
   return npmConfigUtils.getDefaultRegistry({configuration});
 }
 
-async function setAuthToken(registry: string, npmAuthToken: string, {configuration, scope}: {configuration: Configuration, scope?: string}) {
+type NpmWebLoginInitResponse = {
+  loginUrl: string;
+  doneUrl: string;
+};
+
+async function webLoginInit(registry: string, {configuration, report}: {configuration: Configuration, report: Report}): Promise<NpmWebLoginInitResponse | null> {
+  let response: any;
+  try {
+    response = await npmHttpUtils.post(`/-/v1/login`, null, {
+      configuration,
+      registry,
+      report,
+      authType: npmHttpUtils.AuthType.NO_AUTH,
+      jsonResponse: true,
+      headers: {
+        [`npm-auth-type`]: `web`,
+      },
+    });
+  } catch {
+    return null;
+  }
+
+  return response;
+}
+
+type NpmWebLoginCheckResponse =
+  | {type: `success`, token: string}
+  | {type: `waiting`, sleep: number};
+
+async function webLoginCheck(doneUrl: string, {configuration, report}: {configuration: Configuration, report: Report}): Promise<NpmWebLoginCheckResponse | null> {
+  const response = await httpUtils.request(doneUrl, null, {
+    configuration,
+    jsonResponse: true,
+  });
+
+  npmHttpUtils.reportNotice(response.headers, {configuration, report});
+
+  if (response.statusCode === 202) {
+    const retryAfter = response.headers[`retry-after`] ?? `1`;
+    return {type: `waiting`, sleep: parseInt(retryAfter, 10)};
+  }
+
+  if (response.statusCode === 200)
+    return {type: `success`, token: response.body.token};
+
+  return null;
+}
+
+async function loginViaWeb({registry, configuration, report}: CredentialOptions): Promise<string | null> {
+  const loginResponse = await webLoginInit(registry, {configuration, report});
+  if (!loginResponse)
+    return null;
+
+  if (nodeUtils.openUrl) {
+    report.reportInfo(MessageName.UNNAMED, `Starting the web login process...`);
+    report.reportSeparator();
+
+    const {openNow} = await prompt<{openNow: boolean}>({
+      type: `confirm`,
+      name: `openNow`,
+      message: `Do you want to try to open your browser now?`,
+      required: true,
+      initial: true,
+      onCancel: () => process.exit(130),
+    });
+
+    report.reportSeparator();
+
+    if (!openNow || !await nodeUtils.openUrl(loginResponse.loginUrl)) {
+      report.reportWarning(MessageName.UNNAMED, `We failed to automatically open the url; you'll have to open it yourself in your browser of choice:`);
+      report.reportWarning(MessageName.UNNAMED, formatUtils.pretty(configuration, loginResponse.loginUrl, formatUtils.Type.URL));
+      report.reportSeparator();
+    }
+  }
+
+  while (true) {
+    const sleepDuration = await webLoginCheck(loginResponse.doneUrl, {configuration, report});
+    if (sleepDuration === null)
+      return null;
+
+    if (sleepDuration.type === `waiting`) {
+      await new Promise(resolve => setTimeout(resolve, sleepDuration.sleep * 1000));
+    } else {
+      return sleepDuration.token;
+    }
+  }
+}
+
+const WEB_LOGIN_REGISTRIES = [
+  `https://registry.yarnpkg.com`,
+  `https://registry.npmjs.org`,
+];
+
+async function performAuthentication(opts: CredentialOptions & {webLogin?: boolean}): Promise<string> {
+  if (opts.webLogin ?? WEB_LOGIN_REGISTRIES.includes(opts.registry)) {
+    const webToken = await loginViaWeb(opts);
+    if (webToken !== null) {
+      return webToken;
+    }
+  }
+
+  return await loginOrRegisterViaPassword(opts);
+}
+
+/**
+ * Register a new user, or login if the user already exists
+ */
+async function loginOrRegisterViaPassword({registry, configuration, report, stdin, stdout}: CredentialOptions): Promise<string> {
+  const credentials = await getCredentials({
+    configuration,
+    registry,
+    report,
+    stdin,
+    stdout,
+  });
+
+  // Registration and login are both handled as a `put` by npm. Npm uses a lax
+  // endpoint as of 2023-11 where there are no conflicts if the user already
+  // exists, but some registries such as Verdaccio are stricter and return a
+  // `409 Conflict` status code for existing users. In this case, the client
+  // should put a user revision for this specific session (with basic HTTP
+  // auth).
+  //
+  // The code below is based on the logic from the npm client.
+  // <https://github.com/npm/npm-profile/blob/30097a5eef4239399b964c2efc121e64e75ecaf5/lib/index.js#L156>.
+  const userUrl = `/-/user/org.couchdb.user:${encodeURIComponent(credentials.name)}`;
+
+  const body: Record<string, unknown> = {
+    _id: `org.couchdb.user:${credentials.name}`,
+    name: credentials.name,
+    password: credentials.password,
+    type: `user`,
+    roles: [],
+    date: new Date().toISOString(),
+  };
+
+  const userOptions = {
+    attemptedAs: credentials.name,
+    configuration,
+    registry,
+    report,
+    jsonResponse: true,
+    authType: npmHttpUtils.AuthType.NO_AUTH,
+  };
+
+  try {
+    const response = await npmHttpUtils.put(userUrl, body, userOptions) as any;
+    return response.token;
+  } catch (error) {
+    const isConflict = error.originalError?.name === `HTTPError` && error.originalError?.response.statusCode === 409;
+    if (!isConflict) {
+      throw error;
+    }
+  }
+
+  // At this point we did a first request but got a `409 Conflict`. Retrieve
+  // the latest state and put a new revision.
+  const revOptions = {
+    ...userOptions,
+    authType: npmHttpUtils.AuthType.NO_AUTH,
+    headers: {
+      authorization: `Basic ${Buffer.from(`${credentials.name}:${credentials.password}`).toString(`base64`)}`,
+    },
+  };
+
+  const user = await npmHttpUtils.get(userUrl, revOptions);
+
+  // Update the request body to include the latest fields (such as `_rev`) and
+  // the latest `roles` value.
+  for (const [k, v] of Object.entries(user)) {
+    if (!body[k] || k === `roles`) {
+      body[k] = v;
+    }
+  }
+
+  const revisionUrl = `${userUrl}/-rev/${body._rev}`;
+  const response = await npmHttpUtils.put(revisionUrl, body, revOptions) as any;
+
+  return response.token;
+}
+
+async function setAuthToken(registry: string, npmAuthToken: string, {alwaysAuth, scope}: {alwaysAuth?: boolean, scope?: string}) {
   const makeUpdater = (entryName: string) => (unknownStore: unknown) => {
     const store = miscUtils.isIndexableObject(unknownStore)
       ? unknownStore
@@ -103,6 +291,7 @@ async function setAuthToken(registry: string, npmAuthToken: string, {configurati
       ...store,
       [entryName]: {
         ...entry,
+        ...(alwaysAuth !== undefined ? {npmAlwaysAuth: alwaysAuth} : {}),
         npmAuthToken,
       },
     };
@@ -115,15 +304,21 @@ async function setAuthToken(registry: string, npmAuthToken: string, {configurati
   return await Configuration.updateHomeConfiguration(update);
 }
 
-async function getCredentials({registry, report, stdin, stdout}: {registry: string, report: Report, stdin: NodeJS.ReadStream, stdout: NodeJS.WriteStream}) {
-  if (process.env.TEST_ENV) {
-    return {
-      name: process.env.TEST_NPM_USER || ``,
-      password: process.env.TEST_NPM_PASSWORD || ``,
-    };
-  }
+interface Credentials {
+  name: string;
+  password: string;
+}
 
-  report.reportInfo(MessageName.UNNAMED, `Logging in to ${registry}`);
+interface CredentialOptions {
+  configuration: Configuration;
+  registry: string;
+  report: Report;
+  stdin: NodeJS.ReadStream;
+  stdout: NodeJS.WriteStream;
+}
+
+async function getCredentials({configuration, registry, report, stdin, stdout}: CredentialOptions): Promise<Credentials> {
+  report.reportInfo(MessageName.UNNAMED, `Logging in to ${formatUtils.pretty(configuration, registry, formatUtils.Type.URL)}`);
 
   let isToken = false;
 
@@ -134,12 +329,16 @@ async function getCredentials({registry, report, stdin, stdout}: {registry: stri
 
   report.reportSeparator();
 
-  const {username, password} = await prompt<{
-    username: string,
-    password: string,
-  }>([{
+  if (configuration.env.YARN_IS_TEST_ENV) {
+    return {
+      name: configuration.env.YARN_INJECT_NPM_USER || ``,
+      password: configuration.env.YARN_INJECT_NPM_PASSWORD || ``,
+    };
+  }
+
+  const credentials = await prompt<Credentials>([{
     type: `input`,
-    name: `username`,
+    name: `name`,
     message: `Username:`,
     required: true,
     onCancel: () => process.exit(130),
@@ -157,8 +356,5 @@ async function getCredentials({registry, report, stdin, stdout}: {registry: stri
 
   report.reportSeparator();
 
-  return {
-    name: username,
-    password,
-  };
+  return credentials;
 }

@@ -1,72 +1,84 @@
-import {BaseCommand, WorkspaceRequiredError} from '@yarnpkg/cli';
-import {Cache, Configuration}                from '@yarnpkg/core';
-import {Project, StreamReport}               from '@yarnpkg/core';
-import {Command, Usage}                      from 'clipanion';
-
-import * as versionUtils                     from '../../versionUtils';
+import {BaseCommand}            from '@yarnpkg/cli';
+import {Command, Option, Usage} from 'clipanion';
 
 // eslint-disable-next-line arca/no-default-export
 export default class VersionApplyCommand extends BaseCommand {
-  @Command.Boolean(`--all`, {description: `Apply the deferred version changes on all workspaces`})
-  all: boolean = false;
-
-  @Command.Boolean(`--json`, {description: `Format the output as an NDJSON stream`})
-  json: boolean = false;
+  static paths = [
+    [`version`, `apply`],
+  ];
 
   static usage: Usage = Command.Usage({
     category: `Release-related commands`,
-    description: `apply all the deferred version bumps at once`,
+    description: `apply deferred records to workspaces`,
     details: `
-      This command will apply the deferred version changes (scheduled via \`yarn version major|minor|patch\`) on the current workspace (or all of them if \`--all\`) is specified.
+      This command will apply the deferred version changes to workspaces. The applied records are removed from the project.
 
-      It will also update the \`workspace:\` references across all your local workspaces so that they keep refering to the same workspace even after the version bump.
+      For more information on the options, see the \`yarn version\` command. For more information on the deferred versioning workflow, see our documentation (https://yarnpkg.com/features/release-workflow#deferred-versioning).
     `,
     examples: [[
-      `Apply the version change to the local workspace`,
+      `Apply deferred records of current workspace`,
       `yarn version apply`,
     ], [
-      `Apply the version change to all the workspaces in the local workspace`,
+      `Apply deferred records of all the workspaces in the local workspace`,
       `yarn version apply --all`,
     ]],
   });
 
-  @Command.Path(`version`, `apply`)
+  all = Option.Boolean(`--all`, false, {
+    description: `Bump the version of all workspaces`,
+  });
+
+  recursive = Option.Boolean(`-R,--recursive`, {
+    description: `Bump the version of dependent workspaces as well`,
+  });
+
+  exact = Option.Boolean(`--exact`, false, {
+    description: `When updating parent workspaces' dependencies, use exact versions of bumped workspaces, removing any range.`,
+  });
+
+  prerelease = Option.String(`--prerelease`, {
+    description: `Specify a prerelease pattern to use when working with prerelease versions`,
+    tolerateBoolean: true,
+  });
+
+  dryRun = Option.Boolean(`--dry-run`, false, {
+    description: `Print version(s)/record(s) without actually bumping versions or recording deferred releases`,
+  });
+
+  force = Option.Boolean(`--force`, false, {
+    description: `Bypass check for bumping to a lower version than the current/deferred one`,
+  });
+
+  json = Option.Boolean(`--json`, false, {
+    description: `Format the output as an NDJSON stream`,
+  });
+
   async execute() {
-    const configuration = await Configuration.find(this.context.cwd, this.context.plugins);
-    const {project, workspace} = await Project.find(configuration, this.context.cwd);
-    const cache = await Cache.find(configuration);
+    const args = [`version`, `decline`, `--immediate`];
 
-    if (!workspace)
-      throw new WorkspaceRequiredError(project.cwd, this.context.cwd);
+    if (this.all)
+      args.push(`--all`);
 
-    const applyReport = await StreamReport.start({
-      configuration,
-      json: this.json,
-      stdout: this.context.stdout,
-    }, async report => {
-      let releases = await versionUtils.resolveVersionFiles(project);
+    if (this.recursive)
+      args.push(`--recursive`);
 
-      if (!this.all) {
-        const release = releases.get(workspace);
-        if (typeof release === `undefined`)
-          return;
+    if (this.exact)
+      args.push(`--exact`);
 
-        releases = new Map([[
-          workspace,
-          release,
-        ]]);
-      }
+    if (this.prerelease === true)
+      args.push(`--prerelease`);
+    else if (typeof this.prerelease === `string`)
+      args.push(`--prerelease=${this.prerelease}`);
 
-      await versionUtils.applyReleases(project, releases, {report});
+    if (this.dryRun)
+      args.push(`--dry-run`);
 
-      if (this.all)
-        await versionUtils.clearVersionFiles(project);
-      else
-        await versionUtils.updateVersionFiles(project);
+    if (this.force)
+      args.push(`--force`);
 
-      await project.install({cache, report});
-    });
+    if (this.json)
+      args.push(`--json`);
 
-    return applyReport.exitCode();
+    return await this.cli.run(args);
   }
 }

@@ -1,24 +1,31 @@
 {
   "name": "@yarnpkg/plugin-git",
-  "version": "2.3.0",
+  "version": "3.2.1",
   "license": "BSD-2-Clause",
   "main": "./sources/index.ts",
+  "exports": {
+    ".": "./sources/index.ts",
+    "./package.json": "./package.json"
+  },
   "dependencies": {
     "@types/semver": "^7.1.0",
-    "@yarnpkg/fslib": "workspace:^2.4.0",
-    "git-url-parse": "11.1.2",
-    "semver": "^7.1.2",
-    "tslib": "^1.13.0"
+    "@yarnpkg/fslib": "workspace:^",
+    "clipanion": "^4.0.0-rc.2",
+    "es-toolkit": "^1.39.7",
+    "git-url-parse": "^13.1.0",
+    "semver": "^7.8.5",
+    "tslib": "^2.4.0"
   },
   "peerDependencies": {
-    "@yarnpkg/core": "^2.4.0"
+    "@yarnpkg/core": "workspace:^"
   },
   "devDependencies": {
-    "@yarnpkg/core": "workspace:^2.4.0"
+    "@types/git-url-parse": "^9.0.0",
+    "@yarnpkg/core": "workspace:^"
   },
   "repository": {
     "type": "git",
-    "url": "ssh://git@github.com/yarnpkg/berry.git",
+    "url": "git+https://github.com/yarnpkg/berry.git",
     "directory": "packages/plugin-git"
   },
   "scripts": {
@@ -27,12 +34,16 @@
   },
   "publishConfig": {
     "main": "./lib/index.js",
-    "typings": "./lib/index.d.ts"
+    "exports": {
+      ".": "./lib/index.js",
+      "./package.json": "./package.json"
+    }
   },
   "files": [
     "/lib/**/*"
   ],
   "engines": {
-    "node": ">=10.19.0"
-  }
+    "node": ">=18.12.0"
+  },
+  "stableVersion": "3.2.1"
 }

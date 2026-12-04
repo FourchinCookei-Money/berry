@@ -1,6 +1,9 @@
 import {Plugin, SettingsType} from '@yarnpkg/core';
 
-import init                   from './commands/init';
+import InitInitializerCommand from './commands/init-initializer';
+import InitCommand            from './commands/init';
+
+export {InitCommand, InitInitializerCommand};
 
 declare module '@yarnpkg/core' {
   interface ConfigurationValueMap {
@@ -35,7 +38,8 @@ const plugin: Plugin = {
     },
   },
   commands: [
-    init,
+    InitCommand,
+    InitInitializerCommand,
   ],
 };
 

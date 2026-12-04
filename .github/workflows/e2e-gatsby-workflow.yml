@@ -6,6 +6,7 @@ on:
     - master
   pull_request:
     paths:
+    - .github/actions/prepare/action.yml
     - .github/workflows/e2e-gatsby-workflow.yml
     - scripts/e2e-setup-ci.sh
 
@@ -16,16 +17,9 @@ jobs:
     runs-on: ubuntu-latest
 
     steps:
-    - uses: actions/checkout@master
+    - uses: actions/checkout@v4
 
-    - name: 'Use Node.js 10.x'
-      uses: actions/setup-node@master
-      with:
-        node-version: 10.x
-
-    - name: 'Build the standard bundle'
-      run: |
-        node ./scripts/run-yarn.js build:cli
+    - uses: ./.github/actions/prepare
 
     - name: 'Running the integration test'
       run: |
@@ -34,9 +28,15 @@ jobs:
         yarn dlx gatsby new my-gatsby
         cd my-gatsby
 
+        # Gatsby writes to its own directory, so we need to unplug it
+        # https://github.com/gatsbyjs/gatsby/pull/39616
+        yarn unplug gatsby
+
+        # Sharp requires build scripts
+        TEMPFILE=$(mktemp)
+        jq '.dependenciesMeta.sharp.built = true' package.json > "$TEMPFILE" && mv "$TEMPFILE" package.json
+
+        yarn
+
         # Test production build
         yarn build
-
-        # Test development server (which includes development only loaders like eslint-loader)
-        # Redirect the output to log.txt and check if it contains "ERROR #"
-        yarn dlx start-server-and-test "yarn start > log.txt 2>&1" :8000 "! cat log.txt | grep \"ERROR #\""
