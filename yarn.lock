@@ -5613,7 +5613,7 @@ __metadata:
     semver: ^7.1.2
     stream-to-promise: ^2.2.0
     strip-ansi: ^6.0.0
-    tar: ^6.0.5
+    tar: ^8.0.2
     tinylogic: ^1.0.3
     treeify: ^1.1.0
     tslib: ^1.13.0
@@ -20790,7 +20790,7 @@ __metadata:
     lodash: ^4.17.15
     pkg-tests-core: "workspace:^"
     semver: ^7.1.2
-    tar: ^6.0.5
+    tar: 8.0.2
   languageName: unknown
   linkType: soft
 
@@ -25199,6 +25199,13 @@ resolve@^2.0.0-next.3:
   languageName: node
   linkType: hard
 
+"tar@npm:8.0.2, tar@npm:^8.0.2":
+  version: 8.0.2
+  resolution: "tar@npm:8.0.2"
+  checksum: 4c5051e88906e3728ec1fde7d66eb9a1084d27373fda9fb547e8dad2a646187007bb5e34befba155242e90f132406990f6326a7748bfa1b26f809a959df2e69b
+  languageName: node
+  linkType: hard
+
 "tar@npm:^4.4.12":
   version: 4.4.13
   resolution: "tar@npm:4.4.13"
@@ -25214,7 +25221,7 @@ resolve@^2.0.0-next.3:
   languageName: node
   linkType: hard
 
-"tar@npm:^6.0.2, tar@npm:^6.0.5":
+"tar@npm:^6.0.2":
   version: 6.0.5
   resolution: "tar@npm:6.0.5"
   dependencies:

@@ -10633,7 +10633,7 @@ function $$SETUP_STATE(hydrateRuntimeState, basePath) {
             ["semver", "npm:7.3.5"],
             ["stream-to-promise", "npm:2.2.0"],
             ["strip-ansi", "npm:6.0.1"],
-            ["tar", "npm:6.0.5"],
+            ["tar", "npm:8.0.2"],
             ["tinylogic", "npm:1.0.3"],
             ["treeify", "npm:1.1.0"],
             ["tslib", "npm:1.13.0"],
@@ -32991,7 +32991,7 @@ function $$SETUP_STATE(hydrateRuntimeState, basePath) {
             ["lodash", "npm:4.17.21"],
             ["pkg-tests-core", "workspace:packages/acceptance-tests/pkg-tests-core"],
             ["semver", "npm:7.3.5"],
-            ["tar", "npm:6.0.5"]
+            ["tar", "npm:8.0.2"]
           ],
           "linkType": "SOFT",
         }]
@@ -38474,6 +38474,13 @@ function $$SETUP_STATE(hydrateRuntimeState, basePath) {
             ["minizlib", "npm:2.1.2"],
             ["mkdirp", "npm:1.0.4"],
             ["yallist", "npm:4.0.0"]
+          ],
+          "linkType": "HARD",
+        }],
+        ["npm:8.0.2", {
+          "packageLocation": "./.yarn/cache/tar-npm-8.0.2-b91e04b608-4c5051e889.zip/node_modules/tar/",
+          "packageDependencies": [
+            ["tar", "npm:8.0.2"]
           ],
           "linkType": "HARD",
         }]
