@@ -10611,7 +10611,7 @@ function $$SETUP_STATE(hydrateRuntimeState, basePath) {
             ["chalk", "npm:3.0.0"],
             ["ci-info", "npm:3.2.0"],
             ["clipanion", "virtual:02f08ef8b8f3af06d08a146e8941d7fef41abbe0f441d85250a110dd2773e679dff502bd7763f42309743e1ddb33847a4bc3aab82132068c9954ae25f4c4bce5#npm:3.2.0-rc.4"],
-            ["cross-spawn", "npm:7.0.3"],
+            ["cross-spawn", "npm:7.1.1"],
             ["diff", "npm:4.0.1"],
             ["esbuild", [
               "esbuild-wasm",
@@ -15922,7 +15922,7 @@ function $$SETUP_STATE(hydrateRuntimeState, basePath) {
             ["@yarnpkg/nm", "workspace:packages/yarnpkg-nm"],
             ["@yarnpkg/pnp", "workspace:packages/yarnpkg-pnp"],
             ["clipanion", "virtual:02f08ef8b8f3af06d08a146e8941d7fef41abbe0f441d85250a110dd2773e679dff502bd7763f42309743e1ddb33847a4bc3aab82132068c9954ae25f4c4bce5#npm:3.2.0-rc.4"],
-            ["cross-spawn", "npm:7.0.3"],
+            ["cross-spawn", "npm:7.1.1"],
             ["tslib", "npm:1.13.0"]
           ],
           "linkType": "SOFT",
@@ -15961,7 +15961,7 @@ function $$SETUP_STATE(hydrateRuntimeState, basePath) {
             ["@yarnpkg/parsers", "workspace:packages/yarnpkg-parsers"],
             ["chalk", "npm:3.0.0"],
             ["clipanion", "virtual:02f08ef8b8f3af06d08a146e8941d7fef41abbe0f441d85250a110dd2773e679dff502bd7763f42309743e1ddb33847a4bc3aab82132068c9954ae25f4c4bce5#npm:3.2.0-rc.4"],
-            ["cross-spawn", "npm:7.0.3"],
+            ["cross-spawn", "npm:7.1.1"],
             ["fast-glob", "npm:3.2.2"],
             ["micromatch", "npm:4.0.4"],
             ["stream-buffers", "npm:3.0.2"],
@@ -19816,6 +19816,16 @@ function $$SETUP_STATE(hydrateRuntimeState, basePath) {
           "packageLocation": "./.yarn/cache/cross-spawn-npm-7.0.3-e4ff3e65b3-671cc7c728.zip/node_modules/cross-spawn/",
           "packageDependencies": [
             ["cross-spawn", "npm:7.0.3"],
+            ["path-key", "npm:3.1.1"],
+            ["shebang-command", "npm:2.0.0"],
+            ["which", "npm:2.0.2"]
+          ],
+          "linkType": "HARD",
+        }],
+        ["npm:7.1.1", {
+          "packageLocation": "./.yarn/cache/cross-spawn-npm-7.1.1-04197f21fc-9e1063ef8f.zip/node_modules/cross-spawn/",
+          "packageDependencies": [
+            ["cross-spawn", "npm:7.1.1"],
             ["path-key", "npm:3.1.1"],
             ["shebang-command", "npm:2.0.0"],
             ["which", "npm:2.0.2"]
