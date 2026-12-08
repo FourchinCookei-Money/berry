@@ -5594,7 +5594,7 @@ __metadata:
     chalk: ^3.0.0
     ci-info: ^3.2.0
     clipanion: ^3.2.0-rc.4
-    cross-spawn: 7.0.3
+    cross-spawn: 7.1.1
     diff: ^4.0.1
     esbuild: "npm:esbuild-wasm@^0.11.20"
     globby: ^11.0.1
@@ -6380,7 +6380,7 @@ __metadata:
     "@yarnpkg/nm": "workspace:^"
     "@yarnpkg/pnp": "workspace:^"
     clipanion: ^3.2.0-rc.4
-    cross-spawn: 7.0.3
+    cross-spawn: 7.1.1
     tslib: ^1.13.0
   bin:
     pnpify: ./sources/boot-cli-dev.js
@@ -6419,7 +6419,7 @@ __metadata:
     "@yarnpkg/parsers": "workspace:^"
     chalk: ^3.0.0
     clipanion: ^3.2.0-rc.4
-    cross-spawn: 7.0.3
+    cross-spawn: 7.1.1
     fast-glob: ^3.2.2
     micromatch: ^4.0.2
     stream-buffers: ^3.0.2
@@ -9594,6 +9594,17 @@ __metadata:
     shebang-command: ^2.0.0
     which: ^2.0.1
   checksum: 671cc7c7288c3a8406f3c69a3ae2fc85555c04169e9d611def9a675635472614f1c0ed0ef80955d5b6d4e724f6ced67f0ad1bb006c2ea643488fcfef994d7f52
+  languageName: node
+  linkType: hard
+
+"cross-spawn@npm:7.1.1":
+  version: 7.1.1
+  resolution: "cross-spawn@npm:7.1.1"
+  dependencies:
+    path-key: ^3.1.0
+    shebang-command: ^2.0.0
+    which: ^2.0.1
+  checksum: 9e1063ef8f94b75d95edadcbda739f9a104ad951c2931abdcdcbeef12b5699808295918aa11aeb7a0c452e4aff9a7e9046c9fdb1bf4d0022376b2927311e8a60
   languageName: node
   linkType: hard
 
