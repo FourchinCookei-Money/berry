@@ -10966,7 +10966,7 @@ function $$SETUP_STATE(hydrateRuntimeState, basePath) {
           "packageDependencies": [
             ["@yarnpkg/parsers", "workspace:packages/yarnpkg-parsers"],
             ["@types/js-yaml", "npm:3.12.5"],
-            ["js-yaml", "npm:3.14.1"],
+            ["js-yaml", "npm:3.15.3"],
             ["pegjs", "npm:0.10.0"],
             ["tslib", "npm:1.13.0"]
           ],
@@ -28643,6 +28643,15 @@ function $$SETUP_STATE(hydrateRuntimeState, basePath) {
           "packageLocation": "./.yarn/cache/js-yaml-npm-3.14.1-b968c6095e-bef146085f.zip/node_modules/js-yaml/",
           "packageDependencies": [
             ["js-yaml", "npm:3.14.1"],
+            ["argparse", "npm:1.0.10"],
+            ["esprima", "npm:4.0.1"]
+          ],
+          "linkType": "HARD",
+        }],
+        ["npm:3.15.3", {
+          "packageLocation": "./.yarn/cache/js-yaml-npm-3.15.3-10ce2638ce-0a0b1b2a85.zip/node_modules/js-yaml/",
+          "packageDependencies": [
+            ["js-yaml", "npm:3.15.3"],
             ["argparse", "npm:1.0.10"],
             ["esprima", "npm:4.0.1"]
           ],
